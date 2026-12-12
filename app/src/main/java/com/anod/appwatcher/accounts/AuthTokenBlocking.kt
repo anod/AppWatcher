@@ -23,6 +23,10 @@ class AuthTokenStartIntent(val intent: Intent) : RuntimeException("getAuthToken 
 class AuthTokenTimeoutException(timeoutMillis: Long, cause: Throwable) :
     IOException("AccountManager did not return an auth token within ${timeoutMillis}ms", cause)
 
+/** The account was removed or is no longer visible to the app; only a new account selection restores access. */
+class AccountInaccessibleException(cause: AuthenticatorException) :
+    AuthenticatorException("Account is not accessible to the app: ${cause.message}", cause)
+
 sealed interface CheckTokenError {
     class Unknown(val e: Exception) : CheckTokenError
     class RequiresInteraction(val intent: Intent) : CheckTokenError
@@ -38,6 +42,7 @@ sealed interface CheckTokenResult {
 internal interface AccountAuthTokenProvider {
     fun getAuthToken(account: Account): String
     fun invalidateAuthToken(token: String)
+    fun isAccessible(account: Account): Boolean = true
 }
 
 private class AccountManagerAuthTokenProvider(private val accountManager: AccountManager) : AccountAuthTokenProvider {
@@ -68,6 +73,10 @@ private class AccountManagerAuthTokenProvider(private val accountManager: Accoun
     override fun invalidateAuthToken(token: String) {
         accountManager.invalidateAuthToken(AuthTokenBlocking.ACCOUNT_TYPE, token)
     }
+
+    // Lists only the accounts that exist and are visible to this app.
+    override fun isAccessible(account: Account): Boolean =
+        accountManager.getAccountsByType(account.type).contains(account)
 }
 
 class AuthTokenBlocking private constructor(private val tokenProvider: AccountAuthTokenProvider) {
@@ -108,6 +117,9 @@ class AuthTokenBlocking private constructor(private val tokenProvider: AccountAu
             }
         } catch (e: AuthTokenStartIntent) {
             CheckTokenResult.Error(CheckTokenError.RequiresInteraction(e.intent))
+        } catch (e: AccountInaccessibleException) {
+            AppLog.w("Account requires sign in: ${e.message}", "AuthToken")
+            CheckTokenResult.Error(CheckTokenError.NoAccount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -188,7 +200,7 @@ class AuthTokenBlocking private constructor(private val tokenProvider: AccountAu
     }
 
     // runInterruptible lets cancellation (WorkManager stop, sync timeout) interrupt a blocked AccountManager wait.
-    private suspend fun retrieve(acc: Account, invalidate: Boolean): Pair<String, Boolean> = interruptibleAccountCall {
+    private suspend fun retrieve(acc: Account, invalidate: Boolean): Pair<String, Boolean> = interruptibleAccountCall(acc) {
         val current = tokenProvider.getAuthToken(acc)
         if (!invalidate || current.isEmpty()) {
             return@interruptibleAccountCall Pair(current, false)
@@ -204,13 +216,24 @@ class AuthTokenBlocking private constructor(private val tokenProvider: AccountAu
     private suspend fun invalidateRejectedToken(
         account: Account,
         rejectedToken: String
-    ): Pair<String, Boolean> = interruptibleAccountCall {
+    ): Pair<String, Boolean> = interruptibleAccountCall(account) {
         tokenProvider.invalidateAuthToken(rejectedToken)
         Pair(tokenProvider.getAuthToken(account), true)
     }
 
-    private suspend fun <T> interruptibleAccountCall(block: () -> T): T = try {
-        runInterruptible(Dispatchers.IO, block)
+    private suspend fun <T> interruptibleAccountCall(account: Account, block: () -> T): T = try {
+        runInterruptible(Dispatchers.IO) {
+            try {
+                block()
+            } catch (e: AuthenticatorException) {
+                // Authenticator errors are also transient (e.g. a Play services bind failure);
+                // only an account missing from the app's visible accounts needs a new selection.
+                if (!tokenProvider.isAccessible(account)) {
+                    throw AccountInaccessibleException(e)
+                }
+                throw e
+            }
+        }
     } catch (e: OperationCanceledException) {
         // AccountManager reports an interrupted wait as OperationCanceledException.
         currentCoroutineContext().ensureActive()

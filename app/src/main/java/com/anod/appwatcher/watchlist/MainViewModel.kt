@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
 import androidx.work.Operation
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.AccountInaccessibleException
 import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AccountSessionBusyException
 import com.anod.appwatcher.accounts.AuthAccount
@@ -96,6 +97,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
+    private var accountSelectionRequested = false
 
     init {
         viewState = MainViewState(
@@ -144,8 +146,8 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 }
         }
 
-        if (viewState.account == null || prefs.isDeviceRegistrationRequired) {
-            requestDeviceRegistration()
+        if (viewState.account == null || prefs.isDeviceRegistrationRequired || prefs.isAccountSignInRequired) {
+            requestAccountSelection()
         }
     }
 
@@ -187,6 +189,10 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
     private fun onResume() {
         if (viewState.account != prefs.account) {
             viewState = viewState.copy(account = prefs.account)
+        }
+        // Sync may have lost account access while this screen stayed in memory.
+        if (prefs.isAccountSignInRequired && !accountSelectionRequested) {
+            requestAccountSelection()
         }
         initAccount()
         AppLog.d("mark updates as viewed.")
@@ -244,6 +250,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             try {
                 val authAccount = initializer.initialize(account, userInitiated)
                 pendingAccountInitialization = null
+                accountSelectionRequested = false
                 viewState = viewState.copy(account = authAccount, accountInitializedRetries = 0)
                 if (collectReports) {
                     FirebaseCrashlytics.getInstance().setUserId(Hash.sha256(account.name).encoded)
@@ -270,7 +277,17 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 throw e
             } catch (_: DeviceRegistrationException) {
                 currentCoroutineContext().ensureActive()
-                requestDeviceRegistration()
+                requestAccountSelection()
+            } catch (_: AccountInaccessibleException) {
+                currentCoroutineContext().ensureActive()
+                if (userInitiated) {
+                    // Re-opening the chooser for the account just picked would loop.
+                    pendingAccountInitialization = null
+                    viewState = viewState.copy(account = prefs.account, accountInitializedRetries = 0)
+                    showAccountErrorToast("")
+                } else {
+                    requestAccountSelection()
+                }
             } catch (_: AccountSessionBusyException) {
                 currentCoroutineContext().ensureActive()
                 emitAction(showToastAction(
@@ -287,8 +304,9 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         }
     }
 
-    private fun requestDeviceRegistration() {
+    private fun requestAccountSelection() {
         pendingAccountInitialization = null
+        accountSelectionRequested = true
         viewState = viewState.copy(
             account = prefs.account,
             accountInitializedRetries = 0

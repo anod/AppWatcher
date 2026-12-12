@@ -8,12 +8,15 @@ import android.provider.BaseColumns
 import android.text.format.DateUtils
 import androidx.work.Data
 import com.anod.appwatcher.BuildConfig
+import com.anod.appwatcher.accounts.AccountInaccessibleException
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenStartIntent
+import com.anod.appwatcher.accounts.AuthTokenTimeoutException
 import com.anod.appwatcher.accounts.AuthTokenUnavailableException
 import com.anod.appwatcher.accounts.DeviceRegistrationException
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.backup.gdrive.GDriveSilentSignIn
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.database.AppListTable
@@ -87,6 +90,7 @@ class UpdateCheck(
     private val koin: Koin,
     private val timeouts: SyncTimeouts
 ) {
+    private val driveSyncProblems = DriveSyncProblems(context, notificationManager, preferences)
 
     /**
      * Caps active sync time after acquiring the session. WorkManager cancellation also interrupts
@@ -214,6 +218,12 @@ class UpdateCheck(
             return@withContext -1
         }
 
+        if (preferences.isAccountSignInRequired) {
+            AppLog.w("Account requires sign in, skipping sync until it is selected again", "UpdateCheck")
+            saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
+            return@withContext -1
+        }
+
         // Skip any check if sync requested from application
         if (!manualSync) {
             if (preferences.isWifiOnly && !networkConnection.isWifiEnabled) {
@@ -268,6 +278,10 @@ class UpdateCheck(
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
             return@withContext finishFailedSync(schedule, Schedule.STATUS_FAILED_NO_TOKEN, manualSync)
+        } catch (_: AccountInaccessibleException) {
+            AppLog.w("Account is no longer accessible, skipping sync until it is selected again", "UpdateCheck")
+            saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
+            return@withContext -1
         } catch (e: AuthTokenUnavailableException) {
             AppLog.e("Cannot receive access token", e)
             return@withContext finishFailedSync(schedule, Schedule.STATUS_FAILED_NO_TOKEN, manualSync)
@@ -865,10 +879,11 @@ class UpdateCheck(
                 val worker = koin.get<GDriveSync> { parametersOf(googleAccount) }
                 worker.doSync()
                 pref.lastDriveSyncTime = System.currentTimeMillis()
+                driveSyncProblems.resolved()
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
                     AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")
-                } else {
+                } else if (!driveSyncProblems.handle(e, "UpdateCheck")) {
                     AppLog.e("Perform Google Drive sync exception: ${e.message}", "UpdateCheck", e)
                 }
             }
@@ -1200,6 +1215,7 @@ internal class SyncFailureException(
                     it is SocketException ||
                     it is InterruptedIOException ||
                     it is EOFException ||
+                    it is AuthTokenTimeoutException ||
                     it.javaClass.name == "android.system.GaiException" ||
                     (it is IOException && it.message?.contains("NetworkError") == true)
             }

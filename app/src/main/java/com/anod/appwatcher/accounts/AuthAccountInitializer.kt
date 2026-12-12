@@ -173,10 +173,16 @@ class AuthAccountInitializer(
             requireToken(authToken.refreshToken(account))
         } catch (e: AuthTokenStartIntent) {
             throw e
+        } catch (e: AccountInaccessibleException) {
+            clearDeviceRegistrationAuthorization()
+            requireSignIn(e)
         } catch (e: Exception) {
             clearDeviceRegistrationAuthorization()
             AppLog.d("Exception during token refresh. Persisting account anyway, ${e.message}")
             throw e
+        }
+        if (preferences.isAccountSignInRequired && !preferences.saveAccountSignInRequired(false)) {
+            AppLog.e("Unable to clear account sign-in requirement", "AuthAccount")
         }
 
         clearDeviceRegistrationAuthorization()
@@ -197,9 +203,21 @@ class AuthAccountInitializer(
         val account = preferences.account ?: throw IllegalStateException("Account should not be null")
         val androidAccount = account.toAndroidAccount()
         playSessionCoordinator.updateStage("auth-token")
-        requireToken(authToken.refreshToken(androidAccount))
+        try {
+            requireToken(authToken.refreshToken(androidAccount))
+        } catch (e: AccountInaccessibleException) {
+            requireSignIn(e)
+        }
         playSessionCoordinator.updateStage("device-registration")
         return deviceRegistration.ensure(account, allowCheckIn = false)
+    }
+
+    private suspend fun requireSignIn(e: AccountInaccessibleException): Nothing {
+        AppLog.w("Account requires sign in: ${e.message}", "AuthAccount")
+        if (!preferences.saveAccountSignInRequired(true)) {
+            AppLog.e("Unable to persist account sign-in requirement", "AuthAccount")
+        }
+        throw e
     }
 
     private fun requireToken(result: CheckTokenResult) {

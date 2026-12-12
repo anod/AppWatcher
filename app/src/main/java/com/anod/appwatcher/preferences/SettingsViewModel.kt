@@ -14,6 +14,7 @@ import androidx.work.Operation
 import com.anod.appwatcher.R
 import com.anod.appwatcher.backup.ExportBackupTask
 import com.anod.appwatcher.backup.ImportBackupTask
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblem
 import com.anod.appwatcher.backup.gdrive.GDriveSignIn
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
@@ -273,6 +274,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     val gDriveSync = get<GDriveSync> { parametersOf(googleAccount) }
                     gDriveSync.doSync()
                     prefs.lastDriveSyncTime = System.currentTimeMillis()
+                    prefs.driveSyncProblem = null
                     viewState = viewState.copy(
                         isProgressVisible = false,
                         items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
@@ -286,6 +288,8 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     if (e.error?.intent != null) {
                         AppLog.e("Google Drive sync requires interactive sign in: ${e.message}", "SettingsViewModel")
                         emitAction(SettingsViewAction.GDriveErrorIntent(e.error.intent!!))
+                    } else if (DriveSyncProblem.from(e) != null) {
+                        AppLog.w("Google Drive sync failed: ${e.message}", "SettingsViewModel")
                     } else {
                         AppLog.e(e)
                     }

@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 @Dao
 interface SchedulesTable {
 
-    @Query("SELECT * FROM $TABLE ORDER BY ${Columns.START} DESC")
+    @Query("SELECT * FROM $TABLE ORDER BY ${Columns.START} DESC, ${BaseColumns._ID} DESC")
     fun load(): Flow<List<Schedule>>
 
     @Update(onConflict = OnConflictStrategy.REPLACE)
