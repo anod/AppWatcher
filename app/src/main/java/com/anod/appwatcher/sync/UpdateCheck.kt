@@ -10,6 +10,7 @@ import androidx.work.Data
 import com.anod.appwatcher.BuildConfig
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenStartIntent
+import com.anod.appwatcher.accounts.AuthTokenTimeoutException
 import com.anod.appwatcher.accounts.AuthTokenUnavailableException
 import com.anod.appwatcher.accounts.DeviceRegistrationException
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
@@ -1122,6 +1123,7 @@ internal class SyncFailureException(
                     it is SocketException ||
                     it is InterruptedIOException ||
                     it is EOFException ||
+                    it is AuthTokenTimeoutException ||
                     it.javaClass.name == "android.system.GaiException" ||
                     (it is IOException && it.message?.contains("NetworkError") == true)
             }
