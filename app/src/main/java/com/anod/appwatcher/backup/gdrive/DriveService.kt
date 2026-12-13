@@ -66,6 +66,8 @@ class DriveService(credential: HttpRequestInitializer, private val appName: Stri
      * Runs one blocking Drive call on the service thread. Socket I/O, JSON parsing and gzip decoding
      * ignore interrupts, so cancelling the call also disconnects the connections it opened. The call
      * then fails with an IOException, which is reported as the cancellation that caused it.
+     * Failed calls disconnect too: after a write timeout, google-http-client leaves its writer
+     * blocked on the socket.
      */
     private suspend fun <T> execute(request: (Drive) -> T): T {
         val connections = CallConnections(DefaultConnectionFactory())
@@ -77,16 +79,17 @@ class DriveService(credential: HttpRequestInitializer, private val appName: Stri
                 val call = async(dispatcher) {
                     runInterruptible {
                         try {
-                            request(drive)
-                        } finally {
-                            connections.finish()
+                            request(drive).also { connections.finish() }
+                        } catch (e: Throwable) {
+                            connections.abort()
+                            throw e
                         }
                     }
                 }
                 try {
                     call.await()
                 } catch (e: CancellationException) {
-                    connections.cancel()
+                    connections.abort()
                     throw e
                 }
             }
@@ -206,7 +209,7 @@ class DriveService(credential: HttpRequestInitializer, private val appName: Stri
 //    }
 }
 
-/** Connections opened by one Drive call, so cancelling the call can disconnect them. */
+/** Connections opened by one Drive call, so a failed or cancelled call can disconnect them. */
 private class CallConnections(private val delegate: ConnectionFactory) : ConnectionFactory {
     private val open = mutableListOf<HttpURLConnection>()
     private var closed = false
@@ -216,13 +219,13 @@ private class CallConnections(private val delegate: ConnectionFactory) : Connect
         delegate.openConnection(url).also { open += it }
     }
 
-    /** Ends the call and leaves its connections alone, since they may be pooled for reuse. */
+    /** Ends a successful call and leaves its connections alone, since they may be pooled for reuse. */
     fun finish() {
         close()
     }
 
-    /** Aborts the running call: disconnecting fails its blocked reads and writes. */
-    fun cancel() {
+    /** Ends a failed or cancelled call: disconnecting fails reads and writes still blocked on its sockets. */
+    fun abort() {
         close().forEach { it.disconnect() }
     }
 
