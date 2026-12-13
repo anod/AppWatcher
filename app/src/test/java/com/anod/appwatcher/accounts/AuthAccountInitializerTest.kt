@@ -239,6 +239,46 @@ class AuthAccountInitializerTest {
     }
 
     @Test
+    fun sessionHolderStaysCoherentWhenStageChangesDuringClockSample() = runBlocking {
+        var elapsed = 1_000L
+        var duringSample: (() -> Unit)? = null
+        val playSessionCoordinator = PlaySessionCoordinator(elapsedRealtime = {
+            val sample = elapsed
+            // Runs the "other thread" between this sample and the caller's next step.
+            duringSample?.also { duringSample = null }?.invoke()
+            sample
+        })
+
+        playSessionCoordinator.withSession(owner = "scheduled-sync") {
+            elapsed += 500
+            playSessionCoordinator.updateStage("load-apps")
+            elapsed += 300
+            duringSample = {
+                elapsed += 200
+                playSessionCoordinator.updateStage("bulk-details 1/1")
+            }
+            assertEquals(
+                "holder=scheduled-sync; heldMs=800; stage=load-apps; stageMs=300",
+                playSessionCoordinator.describeHolder()
+            )
+            assertEquals(
+                "holder=scheduled-sync; heldMs=1000; stage=bulk-details 1/1; stageMs=0",
+                playSessionCoordinator.describeHolder()
+            )
+
+            duringSample = {
+                elapsed += 100
+                playSessionCoordinator.updateStage("apply-updates")
+            }
+            playSessionCoordinator.updateStage("release-details 1")
+            assertEquals(
+                "holder=scheduled-sync; heldMs=1100; stage=apply-updates; stageMs=0",
+                playSessionCoordinator.describeHolder()
+            )
+        }
+    }
+
+    @Test
     fun accountSwitchesReuseDeviceIdentityAcrossInitializers() = runBlocking {
         val playSessionCoordinator = PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime)
         val accountBApi = FakeDfeApi()
