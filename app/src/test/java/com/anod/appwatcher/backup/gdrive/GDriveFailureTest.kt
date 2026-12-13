@@ -47,7 +47,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -78,7 +77,6 @@ import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
-import org.robolectric.util.ReflectionHelpers.ClassParameter
 
 @RunWith(RobolectricTestRunner::class)
 @Config(
@@ -87,7 +85,6 @@ import org.robolectric.util.ReflectionHelpers.ClassParameter
     shadows = [
         BackupTransportShadow::class,
         BackupCredentialShadow::class,
-        BackupWriteTimeoutShadow::class,
         BackupJsonWriterShadow::class,
         BackupSignInShadow::class,
         BackupSilentSignInShadow::class
@@ -112,7 +109,6 @@ class GDriveFailureTest {
             .allowMainThreadQueries()
             .build()
         BackupTransportShadow.reset()
-        BackupWriteTimeoutShadow.writeTimeoutMillis = null
         BackupSignInShadow.signedIn = true
         BackupSilentSignInShadow.started = CountDownLatch(1)
         BackupJsonWriterShadow.cacheDir = context.cacheDir
@@ -403,28 +399,6 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun timedOutUploadDisconnectsItsBlockedWriter() = runBackup {
-        insertDeletionRecords()
-        BackupWriteTimeoutShadow.writeTimeoutMillis = WRITE_TIMEOUT_MILLIS
-        BackupTransportShadow.stall = BackupTransportShadow.Stall.UPLOAD
-
-        val error = failure { sync().doSync() }
-
-        assertEquals("Socket write timed out", error.message)
-        assertTrue("Timed-out upload left its writer blocked on the socket",
-            BackupTransportShadow.stalledWriteAborted.await(2, TimeUnit.SECONDS))
-        assertDeletionRecords()
-        assertNoStagingFiles()
-    }
-
-    @Test
-    fun successfulDriveCallKeepsItsConnectionForReuse() = runBackup {
-        existingFile()
-
-        assertEquals("Successful Drive call disconnected its pooled connection", 0, BackupTransportShadow.disconnects.get())
-    }
-
-    @Test
     fun successfulRoundTripAndUploadCleanup() = runBackup {
         insertDeletionRecords()
         val tagId = db.tags().insert("Kept", Tag.DEFAULT_COLOR).toInt()
@@ -572,9 +546,6 @@ class GDriveFailureTest {
     private companion object {
         // Long enough to reach the stalled transfer, far shorter than the stall itself.
         const val STALL_BOUND_MILLIS = 3_000L
-
-        // Fails the stalled upload long before the stall ends.
-        const val WRITE_TIMEOUT_MILLIS = 500
     }
 }
 
@@ -594,7 +565,6 @@ class BackupTransportShadow {
         // A non-final stored deflate block without data: inflating it never produces output.
         private val EMPTY_DEFLATE_BLOCK = intArrayOf(0, 0, 0, 0xff, 0xff)
         private val connectionsOpen = CopyOnWriteArrayList<CountDownLatch>()
-        val disconnects = AtomicInteger()
         var downloadFailure: Exception? = null
         var uploadFailure: Exception? = null
         var listFailure: Exception? = null
@@ -606,9 +576,6 @@ class BackupTransportShadow {
 
         @Volatile var stallStartedAt = 0L
 
-        /** Released when a disconnect fails the write blocked on a stalled upload. */
-        @Volatile var stalledWriteAborted = CountDownLatch(1)
-
         fun reset() {
             downloadFailure = null
             uploadFailure = null
@@ -617,9 +584,7 @@ class BackupTransportShadow {
             remoteExists = true
             stall = null
             stallStartedAt = 0L
-            stalledWriteAborted = CountDownLatch(1)
             connectionsOpen.clear()
-            disconnects.set(0)
             uploaded = null
             remoteJson = """{"apps":[],"tags":[]}"""
         }
@@ -682,11 +647,7 @@ class BackupTransportShadow {
             }
 
             // Like closing the socket: blocked reads and writes fail.
-            override fun disconnect() {
-                disconnects.incrementAndGet()
-                open.countDown()
-            }
-
+            override fun disconnect() = open.countDown()
             override fun usingProxy(): Boolean = false
             override fun getOutputStream(): OutputStream = if (isStalled) stalledOutput else output
             override fun getInputStream(): InputStream = if (isStalled) stalledInput else ByteArrayInputStream(body.toByteArray())
@@ -727,17 +688,13 @@ class BackupTransportShadow {
         // A peer that stops reading blocks socket writes until the transfer ends.
         private fun stalledUpload(open: CountDownLatch): OutputStream = object : OutputStream() {
             private val deadline = stallStarted()
-            private val aborted = stalledWriteAborted
 
             override fun write(b: Int) = block()
 
             override fun write(b: ByteArray, off: Int, len: Int) = block()
 
             private fun block() {
-                if (awaitLikeSocket(open, deadline)) {
-                    aborted.countDown()
-                    throw SocketException("Socket closed")
-                }
+                if (awaitLikeSocket(open, deadline)) throw SocketException("Socket closed")
             }
         }
 
@@ -774,25 +731,6 @@ class BackupTransportShadow {
 class BackupCredentialShadow {
     @Implementation
     fun initialize(request: HttpRequest) = Unit
-}
-
-/** Shortens the write timeout DriveService sets on every request, so a test can reach it. */
-@Implements(HttpRequest::class, isInAndroidSdk = false)
-class BackupWriteTimeoutShadow {
-    @RealObject
-    private lateinit var request: HttpRequest
-
-    @Implementation
-    fun setWriteTimeout(writeTimeout: Int): HttpRequest = Shadow.directlyOn(
-        request,
-        HttpRequest::class.java,
-        "setWriteTimeout",
-        ClassParameter.from(Int::class.javaPrimitiveType!!, writeTimeoutMillis ?: writeTimeout)
-    )
-
-    companion object {
-        var writeTimeoutMillis: Int? = null
-    }
 }
 
 @Implements(GoogleSignIn::class, isInAndroidSdk = false)

@@ -34,24 +34,9 @@ sealed class GDriveSpace(val name: String) {
     object Photos : GDriveSpace("photos")
 }
 
-class DriveService(credential: HttpRequestInitializer, private val appName: String) {
+class DriveService(private val credential: HttpRequestInitializer, private val appName: String) {
 
     companion object {
-        private const val CONNECT_TIMEOUT_MILLIS = 20_000
-        private const val READ_TIMEOUT_MILLIS = 20_000
-        private const val WRITE_TIMEOUT_MILLIS = 60_000
-
-        /**
-         * Bounds stalled connects, reads and uploads; google-http-client never times out body writes
-         * by default.
-         */
-        private fun boundedRequests(credential: HttpRequestInitializer) = HttpRequestInitializer { request ->
-            credential.initialize(request)
-            request.setConnectTimeout(CONNECT_TIMEOUT_MILLIS)
-                .setReadTimeout(READ_TIMEOUT_MILLIS)
-                .setWriteTimeout(WRITE_TIMEOUT_MILLIS)
-        }
-
         fun extractUserRecoverableException(e: Exception): UserRecoverableAuthException? = if (e is UserRecoverableAuthIOException) {
             e.cause
         } else {
@@ -59,33 +44,21 @@ class DriveService(credential: HttpRequestInitializer, private val appName: Stri
         }
     }
 
-    private val requests = boundedRequests(credential)
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     /**
      * Runs one blocking Drive call on the service thread. Socket I/O, JSON parsing and gzip decoding
      * ignore interrupts, so cancelling the call also disconnects the connections it opened. The call
      * then fails with an IOException, which is reported as the cancellation that caused it.
-     * Failed calls disconnect too: after a write timeout, google-http-client leaves its writer
-     * blocked on the socket.
      */
     private suspend fun <T> execute(request: (Drive) -> T): T {
         val connections = CallConnections(DefaultConnectionFactory())
-        val drive = Drive.Builder(NetHttpTransport.Builder().setConnectionFactory(connections).build(), GsonFactory.getDefaultInstance(), requests)
+        val drive = Drive.Builder(NetHttpTransport.Builder().setConnectionFactory(connections).build(), GsonFactory.getDefaultInstance(), credential)
             .setApplicationName(appName)
             .build()
         return try {
             coroutineScope {
-                val call = async(dispatcher) {
-                    runInterruptible {
-                        try {
-                            request(drive).also { connections.finish() }
-                        } catch (e: Throwable) {
-                            connections.abort()
-                            throw e
-                        }
-                    }
-                }
+                val call = async(dispatcher) { runInterruptible { request(drive) } }
                 try {
                     call.await()
                 } catch (e: CancellationException) {
@@ -117,18 +90,10 @@ class DriveService(credential: HttpRequestInitializer, private val appName: Stri
      * Copies the contents of the file identified by `fileId` to [outputStream].
      */
     suspend fun readFile(fileId: String, outputStream: OutputStream) = execute { drive ->
-        val response = drive.files()[fileId].executeMedia()
-        val reader = response.content.bufferedReader()
-        try {
-            val writer = outputStream.bufferedWriter()
-            reader.copyTo(writer)
+        val writer = outputStream.bufferedWriter()
+        drive.files()[fileId].executeMediaAsInputStream().bufferedReader().use {
+            it.copyTo(writer)
             writer.flush()
-            reader.close()
-        } catch (e: Throwable) {
-            // Closing gzip content drains the rest of the download, so disconnect first.
-            runCatching { response.disconnect() }
-            runCatching { reader.close() }
-            throw e
         }
     }
 
@@ -209,28 +174,22 @@ class DriveService(credential: HttpRequestInitializer, private val appName: Stri
 //    }
 }
 
-/** Connections opened by one Drive call, so a failed or cancelled call can disconnect them. */
+/** Connections opened by one Drive call, so cancelling the call can disconnect them. */
 private class CallConnections(private val delegate: ConnectionFactory) : ConnectionFactory {
     private val open = mutableListOf<HttpURLConnection>()
-    private var closed = false
+    private var aborted = false
 
     override fun openConnection(url: URL): HttpURLConnection = synchronized(this) {
-        if (closed) throw InterruptedIOException("Drive call is over")
+        if (aborted) throw InterruptedIOException("Drive call was cancelled")
         delegate.openConnection(url).also { open += it }
     }
 
-    /** Ends a successful call and leaves its connections alone, since they may be pooled for reuse. */
-    fun finish() {
-        close()
-    }
-
-    /** Ends a failed or cancelled call: disconnecting fails reads and writes still blocked on its sockets. */
+    /** Disconnecting fails the call's blocked reads and writes, and the call can't open new connections. */
     fun abort() {
-        close().forEach { it.disconnect() }
-    }
-
-    private fun close(): List<HttpURLConnection> = synchronized(this) {
-        closed = true
-        open.toList().also { open.clear() }
+        val opened = synchronized(this) {
+            aborted = true
+            open.toList()
+        }
+        opened.forEach { it.disconnect() }
     }
 }
