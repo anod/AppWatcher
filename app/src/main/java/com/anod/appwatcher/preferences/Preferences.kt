@@ -108,6 +108,28 @@ class Preferences(
     val deviceConfigRevision: Int
         get() = devicePreferences.getInt(DEVICE_CONFIG_REVISION, 0)
 
+    /** The saved account is no longer accessible to the app; scheduled sync stays paused until a token refresh succeeds. */
+    val isAccountSignInRequired: Boolean
+        get() = devicePreferences.getBoolean(ACCOUNT_SIGN_IN_REQUIRED, false)
+
+    /** Advances each time the account becomes inaccessible, so a screen can prompt once per occurrence. */
+    val accountSignInRequestId: Int
+        get() = devicePreferences.getInt(ACCOUNT_SIGN_IN_REQUEST_ID, 0)
+
+    suspend fun saveAccountSignInRequired(required: Boolean): Boolean {
+        if (required == isAccountSignInRequired) {
+            return true
+        }
+        return withContext(Dispatchers.IO) {
+            devicePreferences.edit().apply {
+                putBoolean(ACCOUNT_SIGN_IN_REQUIRED, required)
+                if (required) {
+                    putInt(ACCOUNT_SIGN_IN_REQUEST_ID, accountSignInRequestId + 1)
+                }
+            }.commit()
+        }
+    }
+
     val isDeviceRegistrationRequired: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
             accountSnapshot?.gfsId.isNullOrEmpty()
@@ -144,6 +166,10 @@ class Preferences(
         deviceRegistrationAuthorized: Boolean?,
         deviceConfigRevision: Int?
     ): SharedPreferences.Editor = devicePreferences.edit().apply {
+        if (account?.name != accountSnapshot?.name || account?.type != accountSnapshot?.type) {
+            // Lost access belongs to the previous account.
+            remove(ACCOUNT_SIGN_IN_REQUIRED)
+        }
         if (account == null) {
             remove(ACCOUNT_NAME)
             remove(ACCOUNT_TYPE)
@@ -326,6 +352,8 @@ class Preferences(
         private const val DEVICE_REGISTRATION_PENDING = "device_registration_pending"
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
+        private const val ACCOUNT_SIGN_IN_REQUIRED = "account_sign_in_required"
+        private const val ACCOUNT_SIGN_IN_REQUEST_ID = "account_sign_in_request_id"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"
         private const val SORT_INDEX = "sort_index"

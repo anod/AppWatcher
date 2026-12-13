@@ -52,6 +52,7 @@ internal class UpdateCheckHarness(val context: Context) {
         val tokenProvider = object : AccountAuthTokenProvider {
             override fun getAuthToken(account: Account) = "token"
             override fun invalidateAuthToken(token: String) = Unit
+            override fun isAccessible(account: Account) = true
         }
         updateCheck = UpdateCheck(
             ApplicationContext(context),
@@ -62,7 +63,7 @@ internal class UpdateCheckHarness(val context: Context) {
             NetworkConnectivity(context),
             AuthAccountInitializer(
                 preferences,
-                AuthTokenBlocking.create(tokenProvider),
+                AuthTokenBlocking.create(tokenProvider, preferences),
                 dfeApi,
                 coordinator,
                 deviceRegistrationNotification

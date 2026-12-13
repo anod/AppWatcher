@@ -8,6 +8,7 @@ import android.provider.BaseColumns
 import android.text.format.DateUtils
 import androidx.work.Data
 import com.anod.appwatcher.BuildConfig
+import com.anod.appwatcher.accounts.AccountInaccessibleException
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.AuthTokenTimeoutException
@@ -154,6 +155,12 @@ class UpdateCheck(
             return@withContext -1
         }
 
+        if (!manualSync && preferences.isAccountSignInRequired) {
+            AppLog.w("Account requires sign in, skipping scheduled sync until it is accessible again", "UpdateCheck")
+            saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
+            return@withContext -1
+        }
+
         // Skip any check if sync requested from application
         if (!manualSync) {
             if (preferences.isWifiOnly && !networkConnection.isWifiEnabled) {
@@ -199,6 +206,8 @@ class UpdateCheck(
                 )
             } catch (e: AuthTokenStartIntent) {
                 throw e
+            } catch (e: AccountInaccessibleException) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -207,6 +216,10 @@ class UpdateCheck(
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
             return@withContext finishFailedSync(schedule, Schedule.STATUS_FAILED_NO_TOKEN, manualSync)
+        } catch (_: AccountInaccessibleException) {
+            AppLog.w("Account is no longer accessible, skipping sync until it is selected again", "UpdateCheck")
+            saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
+            return@withContext -1
         } catch (e: AuthTokenUnavailableException) {
             AppLog.e("Cannot receive access token", e)
             return@withContext finishFailedSync(schedule, Schedule.STATUS_FAILED_NO_TOKEN, manualSync)
@@ -387,6 +400,8 @@ class UpdateCheck(
                     includeDetails = true,
                     forUpdateCheck = false
                 ).filterDocuments(AppDetailsFilter.hasAppDetails)
+            } catch (e: AccountInaccessibleException) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
