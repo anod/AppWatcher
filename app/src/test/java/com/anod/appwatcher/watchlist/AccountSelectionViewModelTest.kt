@@ -19,6 +19,7 @@ import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
@@ -279,7 +280,7 @@ class AccountSelectionViewModelTest {
 
     @Test
     fun appOpenAfterLostAccountAccessRequestsAccountSelection() = runBlocking {
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         val reopened = MainViewModel()
         viewModelStore.put("reopened", reopened)
 
@@ -298,7 +299,7 @@ class AccountSelectionViewModelTest {
         awaitFirstToken()
         awaitUpgradeCheck()
 
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
 
@@ -308,7 +309,7 @@ class AccountSelectionViewModelTest {
 
     @Test
     fun resumeRequestsAccountSelectionAgainForEachNewLossOfAccess() = runBlocking {
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         val reopened = MainViewModel()
         viewModelStore.put("reopened", reopened)
         assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
@@ -317,8 +318,8 @@ class AccountSelectionViewModelTest {
         assertEquals("A canceled chooser must not reopen", null, awaitAccountSelectionRequest(reopened, timeoutMillis = 500))
 
         // Access returns (e.g. via a manual sync) and is lost again by a later sync.
-        assertTrue(preferences.saveAccountSignInRequired(false))
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), false))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         reopened.handleEvent(MainViewEvent.OnResume)
 
         assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
@@ -329,7 +330,7 @@ class AccountSelectionViewModelTest {
         viewModel.handleEvent(MainViewEvent.Refresh)
         assertEquals(MainViewAction.Refresh, awaitAction(viewModel, MainViewAction.Refresh::class))
 
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         viewModel.handleEvent(MainViewEvent.Refresh)
 
         assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
@@ -359,7 +360,7 @@ class AccountSelectionViewModelTest {
     @Test
     fun selectingStillInaccessibleAccountDoesNotReopenChooser() = runBlocking {
         tokenProvider.inaccessibleAccount = firstAccount
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         val reopened = MainViewModel()
         viewModelStore.put("reopened", reopened)
         assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)

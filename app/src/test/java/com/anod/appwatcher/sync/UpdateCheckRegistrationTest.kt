@@ -20,6 +20,7 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
@@ -341,7 +342,7 @@ class UpdateCheckRegistrationTest {
     @Test
     fun manualSyncResumesOnceAccountIsAccessibleAgain() = runBlocking {
         preferences.account = preferences.account!!.copy(gfsId = "existing-id")
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         val manual = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
 
         assertEquals(-1, updateCheck.perform(Data.EMPTY))

@@ -262,14 +262,10 @@ class AuthTokenBlocking private constructor(
 
     // Another account's access must not pause or resume the saved account's scheduled sync.
     private suspend fun saveAccountSignInRequired(account: Account, required: Boolean) {
-        val savedAccount = preferences.account ?: return
-        if (savedAccount.name != account.name || savedAccount.type != account.type) {
-            return
-        }
         if (required) {
             AppLog.w("Account is no longer accessible, sign in required", "AuthToken")
         }
-        if (!preferences.saveAccountSignInRequired(required)) {
+        if (!preferences.saveAccountSignInRequired(account, required)) {
             AppLog.e("Unable to persist account sign-in requirement", "AuthToken")
         }
     }

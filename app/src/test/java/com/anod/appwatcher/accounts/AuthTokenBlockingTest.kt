@@ -69,6 +69,29 @@ class AuthTokenBlockingTest {
     }
 
     @Test
+    fun lostAccessOfReplacedAccountDoesNotPauseNewAccount() = runBlocking {
+        preferences.account = authAccount()
+        val replacement = authAccount().copy(name = "b@example.com")
+        val authToken = AuthTokenBlocking.create(object : AccountAuthTokenProvider {
+            override fun getAuthToken(account: Account): String {
+                // Account selection saves another account while this request is in flight.
+                preferences.account = replacement
+                throw AuthenticatorException("The requested account is not visible")
+            }
+
+            override fun invalidateAuthToken(token: String) = Unit
+
+            override fun isAccessible(account: Account) = false
+        }, preferences)
+
+        val result = authToken.checkToken(account())
+
+        assertTrue((result as CheckTokenResult.Error).error is CheckTokenError.NoAccount)
+        assertEquals(replacement, preferences.account)
+        assertFalse("The replaced account's lost access must not pause the new account", preferences.isAccountSignInRequired)
+    }
+
+    @Test
     fun failedVisibilityCheckKeepsOriginalAuthenticatorError() = runBlocking {
         preferences.account = authAccount()
         val failure = AuthenticatorException("bind failure")

@@ -1,5 +1,6 @@
 package com.anod.appwatcher.preferences
 
+import android.accounts.Account
 import android.annotation.SuppressLint
 import android.app.UiModeManager
 import android.content.Context
@@ -57,6 +58,9 @@ class Preferences(
     @Volatile
     private var diagnosticAccountHash: String? = null
 
+    // Serializes account changes with writes that must apply to a specific saved account.
+    private val accountLock = Any()
+
     @Volatile
     private var accountSnapshot: AuthAccount? = null
         set(value) {
@@ -86,7 +90,7 @@ class Preferences(
 
     var account: AuthAccount?
         get() = accountSnapshot
-        set(value) {
+        set(value) = synchronized(accountLock) {
             editAccount(
                 account = value,
                 deviceRegistrationPending = null,
@@ -116,17 +120,27 @@ class Preferences(
     val accountSignInRequestId: Int
         get() = devicePreferences.getInt(ACCOUNT_SIGN_IN_REQUEST_ID, 0)
 
-    suspend fun saveAccountSignInRequired(required: Boolean): Boolean {
+    /**
+     * Records whether [account] lost access, only while it is still the saved account. The check and
+     * write share the account lock, so a request that finishes after another account is saved is ignored.
+     */
+    suspend fun saveAccountSignInRequired(account: Account, required: Boolean): Boolean {
         if (required == isAccountSignInRequired) {
             return true
         }
         return withContext(Dispatchers.IO) {
-            devicePreferences.edit().apply {
-                putBoolean(ACCOUNT_SIGN_IN_REQUIRED, required)
-                if (required) {
-                    putInt(ACCOUNT_SIGN_IN_REQUEST_ID, accountSignInRequestId + 1)
+            synchronized(accountLock) {
+                val savedAccount = accountSnapshot
+                if (savedAccount?.name != account.name || savedAccount.type != account.type) {
+                    return@withContext true
                 }
-            }.commit()
+                devicePreferences.edit().apply {
+                    putBoolean(ACCOUNT_SIGN_IN_REQUIRED, required)
+                    if (required) {
+                        putInt(ACCOUNT_SIGN_IN_REQUEST_ID, accountSignInRequestId + 1)
+                    }
+                }.commit()
+            }
         }
     }
 
@@ -140,16 +154,18 @@ class Preferences(
         deviceRegistrationAuthorized: Boolean?,
         deviceConfigRevision: Int?
     ): Boolean = withContext(Dispatchers.IO) {
-        val committed = editAccount(
-            account,
-            deviceRegistrationPending,
-            deviceRegistrationAuthorized,
-            deviceConfigRevision
-        ).commit()
-        if (committed) {
-            accountSnapshot = account
+        synchronized(accountLock) {
+            val committed = editAccount(
+                account,
+                deviceRegistrationPending,
+                deviceRegistrationAuthorized,
+                deviceConfigRevision
+            ).commit()
+            if (committed) {
+                accountSnapshot = account
+            }
+            committed
         }
-        committed
     }
 
     suspend fun saveDeviceRegistrationPending(pending: Boolean): Boolean = withContext(Dispatchers.IO) {
