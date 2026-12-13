@@ -73,7 +73,7 @@ class AuthRecoveringDfeApiTest {
         val tokenProvider = RecordingTokenProvider("expired-token", "fresh-token")
         val authToken = AuthTokenBlocking.create(tokenProvider, preferences)
         authToken.refreshToken(Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE))
-        assertTrue(preferences.saveAccountSignInRequired(true))
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         val delegate = FakeDfeApi().apply {
             detailsFailures.add(DfeServerError("Unauthorized", statusCode = 401, cause = null))
             detailsResponse = Details.DetailsResponse.getDefaultInstance()
