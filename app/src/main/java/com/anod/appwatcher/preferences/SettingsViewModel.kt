@@ -1,5 +1,6 @@
 package com.anod.appwatcher.preferences
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -14,6 +15,7 @@ import androidx.work.Operation
 import com.anod.appwatcher.R
 import com.anod.appwatcher.backup.ExportBackupTask
 import com.anod.appwatcher.backup.ImportBackupTask
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.backup.gdrive.GDriveSignIn
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
@@ -100,6 +102,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     private val context: Context by inject()
     private val notificationManager: NotificationManager by inject()
     private val diagnostics: DiagnosticRecorder by inject()
+    private val driveSyncProblems: DriveSyncProblems by inject()
     private val gDriveSignIn: GDriveSignIn by lazy { GDriveSignIn(ApplicationContext(application)) }
 
     init {
@@ -218,16 +221,24 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncToggle(checked: Boolean) {
+        prefs.isDriveSyncEnabled = checked
+        driveSyncProblems.clear()
         if (checked) {
-            prefs.isDriveSyncEnabled = true
             viewState = viewState.copy(
                 isProgressVisible = true,
                 items = preferenceItems(prefs, inProgress = true, playServices, application, diagnostics.state.value)
             )
             viewModelScope.launch {
                 try {
-                    gDriveSignIn.signIn()
-                    onGDriveLoginResult(true, -1)
+                    if (prefs.isDriveAccountSignInRequired) {
+                        AppLog.i("Requesting Google Drive account selection", "SettingsViewModel")
+                        emitAction(SettingsViewAction.GDriveErrorIntent(gDriveSignIn.accountSelectionIntent()))
+                    } else {
+                        gDriveSignIn.signIn()
+                        onGDriveLoginResult(true, -1)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     when (e) {
                         is GDriveSignIn.GoogleSignInRequestException -> emitAction(SettingsViewAction.GDriveErrorIntent(e.intent))
@@ -237,7 +248,6 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                 }
             }
         } else {
-            prefs.isDriveSyncEnabled = false
             viewState = viewState.copy(
                 isProgressVisible = false,
                 items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
@@ -249,9 +259,17 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun onGDriveActivityResult(activityResult: ActivityResult) {
+        if (activityResult.resultCode == Activity.RESULT_CANCELED && prefs.isDriveAccountSignInRequired) {
+            viewState = viewState.copy(
+                isProgressVisible = false,
+                items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
+            )
+            return
+        }
         viewModelScope.launch {
             try {
                 gDriveSignIn.onActivityResult(activityResult.resultCode, activityResult.data)
+                driveSyncProblems.accountSelected()
                 onGDriveLoginResult(true, -1)
             } catch (e: Throwable) {
                 when (e) {
@@ -263,6 +281,11 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncNow() {
+        if (prefs.isDriveAccountSignInRequired) {
+            gDriveSyncToggle(true)
+            return
+        }
+        val generation = driveSyncProblems.syncGeneration("SettingsViewModel") ?: return
         val googleAccount = GDriveSignIn.getLastSignedInAccount(context)
         if (googleAccount != null) {
             appScope.launch {
@@ -271,7 +294,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     emitAction(showToastAction(resId = R.string.sync_start))
                     val gDriveSync = get<GDriveSync> { parametersOf(googleAccount) }
                     gDriveSync.doSync()
-                    prefs.lastDriveSyncTime = System.currentTimeMillis()
+                    driveSyncProblems.syncSucceeded(generation)
                     viewState = viewState.copy(
                         isProgressVisible = false,
                         items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
@@ -285,7 +308,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     if (e.error?.intent != null) {
                         AppLog.e("Google Drive sync requires interactive sign in: ${e.message}", "SettingsViewModel")
                         emitAction(SettingsViewAction.GDriveErrorIntent(e.error.intent!!))
-                    } else {
+                    } else if (!driveSyncProblems.handle(e, "SettingsViewModel", generation)) {
                         AppLog.e(e)
                     }
                 } catch (e: Exception) {

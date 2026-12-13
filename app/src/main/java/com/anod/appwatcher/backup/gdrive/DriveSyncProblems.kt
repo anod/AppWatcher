@@ -1,0 +1,154 @@
+package com.anod.appwatcher.backup.gdrive
+
+import android.app.PendingIntent
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.net.toUri
+import com.anod.appwatcher.AppWatcherActivity
+import com.anod.appwatcher.R
+import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.sync.SyncNotification
+import com.google.android.gms.auth.GoogleAuthException
+import com.google.api.client.googleapis.json.GoogleJsonResponseException
+import info.anodsplace.applog.AppLog
+import info.anodsplace.context.ApplicationContext
+import info.anodsplace.notification.NotificationManager
+import java.io.IOException
+
+/** Drive failures caused by the user's Drive storage or device accounts; retrying cannot fix them. */
+internal enum class DriveSyncProblem(val key: String) {
+    StorageQuotaExceeded("storage-quota-exceeded"),
+    AccountNotPresent("account-not-present");
+
+    companion object {
+        private const val MAX_CAUSE_DEPTH = 8
+        private const val STORAGE_QUOTA_EXCEEDED_REASON = "storageQuotaExceeded"
+        private const val ACCOUNT_NOT_PRESENT_MESSAGE = "AccountNotPresent"
+
+        fun from(error: Throwable): DriveSyncProblem? = generateSequence(error) { it.cause }
+            .take(MAX_CAUSE_DEPTH)
+            .firstNotNullOfOrNull { cause ->
+                when {
+                    cause is GoogleJsonResponseException &&
+                        cause.details?.errors?.any { it.reason == STORAGE_QUOTA_EXCEEDED_REASON } == true -> StorageQuotaExceeded
+                    // GoogleAuthIOException only sets its cause, so the account error message is on the wrapped GoogleAuthException.
+                    (cause is IOException || cause is GoogleAuthException) && cause.message == ACCOUNT_NOT_PRESENT_MESSAGE -> AccountNotPresent
+                    else -> null
+                }
+            }
+    }
+}
+
+/** Notifies about a Drive user problem once instead of reporting it as an error on every retry. */
+class DriveSyncProblems(
+    private val context: ApplicationContext,
+    private val notificationManager: NotificationManager,
+    private val preferences: Preferences
+) {
+    // UpdateCheck and UploadService can fail or succeed concurrently; keep each preference + notification update atomic.
+    private val lock = Any()
+    private var accountGeneration = 0
+
+    /** Returns false when [error] is not a known user problem and should be reported as usual. */
+    fun handle(error: Throwable, tag: String, generation: Int): Boolean {
+        val problem = DriveSyncProblem.from(error) ?: return false
+        synchronized(lock) {
+            if (generation != accountGeneration) {
+                AppLog.i("Ignoring Google Drive problem from a previous account session", tag)
+                return true
+            }
+            AppLog.w("Google Drive backup paused: ${problem.key}", tag)
+            if (problem == DriveSyncProblem.AccountNotPresent) {
+                preferences.isDriveAccountSignInRequired = true
+            }
+            notifyProblem(if (preferences.isDriveAccountSignInRequired) DriveSyncProblem.AccountNotPresent else problem)
+        }
+        return true
+    }
+
+    fun syncGeneration(tag: String): Int? = synchronized(lock) {
+        if (!preferences.isDriveSyncEnabled) {
+            return@synchronized null
+        }
+        if (preferences.isDriveAccountSignInRequired) {
+            AppLog.w("Google Drive backup paused: account selection required", tag)
+            notifyProblem(DriveSyncProblem.AccountNotPresent)
+            return@synchronized null
+        }
+        accountGeneration
+    }
+
+    fun syncSucceeded(generation: Int) {
+        synchronized(lock) {
+            if (generation == accountGeneration) {
+                preferences.lastDriveSyncTime = System.currentTimeMillis()
+                clear()
+            }
+        }
+    }
+
+    fun accountSelected() {
+        synchronized(lock) {
+            accountGeneration++
+            if (preferences.isDriveAccountSignInRequired) {
+                preferences.lastDriveSyncTime = -1L
+                preferences.isDriveAccountSignInRequired = false
+            }
+            clear()
+        }
+    }
+
+    /**
+     * Forgets the last problem and dismisses its notification, e.g. after a successful sync or a backup toggle.
+     * When disabling backup, write [Preferences.isDriveSyncEnabled] first so a failure still in flight cannot post again.
+     */
+    fun clear() {
+        synchronized(lock) {
+            if (preferences.driveSyncProblem != null) {
+                preferences.driveSyncProblem = null
+                notificationManager.cancel(SyncNotification.GMS_NOTIFICATION_ID)
+            }
+        }
+    }
+
+    private fun notifyProblem(problem: DriveSyncProblem) {
+        if (preferences.isDriveSyncEnabled && preferences.driveSyncProblem != problem.key && canNotify()) {
+            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification(problem))
+            preferences.driveSyncProblem = problem.key
+        }
+    }
+
+    private fun canNotify(): Boolean = notificationManager.areNotificationsEnabled &&
+        NotificationManagerCompat.from(context.actual)
+            .getNotificationChannelCompat(SyncNotification.AUTHENTICATION_ID)?.importance != NotificationManagerCompat.IMPORTANCE_NONE
+
+    private fun notification(problem: DriveSyncProblem) = NotificationCompat.Builder(context.actual, SyncNotification.AUTHENTICATION_ID)
+        .setAutoCancel(true)
+        .setSmallIcon(R.drawable.ic_notification)
+        .setContentTitle(context.getString(problem.title))
+        .setContentText(context.getString(problem.message))
+        .setContentIntent(PendingIntent.getActivity(context.actual, 0, problem.resolution(), PendingIntent.FLAG_IMMUTABLE))
+        .build()
+
+    private val DriveSyncProblem.title: Int
+        get() = when (this) {
+            DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_sync_failed
+            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_account_not_found
+        }
+
+    private val DriveSyncProblem.message: Int
+        get() = when (this) {
+            DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_storage_full
+            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_backup_paused_action
+        }
+
+    private fun DriveSyncProblem.resolution(): Intent = when (this) {
+        DriveSyncProblem.StorageQuotaExceeded -> Intent(Intent.ACTION_VIEW, GOOGLE_STORAGE_URL.toUri())
+        DriveSyncProblem.AccountNotPresent -> AppWatcherActivity.gDriveSignInIntent(context.actual)
+    }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    private companion object {
+        const val GOOGLE_STORAGE_URL = "https://one.google.com/storage"
+    }
+}

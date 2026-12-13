@@ -245,6 +245,11 @@
     <string name="number_selected">%d selected</string>
     <string name="back">back</string>
     <string name="no_gdrive_account">No Google Drive account, sign in again</string>
+    <string name="google_drive_storage_full">Google Drive storage is full. Free up space to resume backups.</string>
+    <string name="google_drive_account_not_found">Google Drive account not found</string>
+    <string name="google_drive_backup_paused_action">Backup paused. Choose an account.</string>
+    <string name="google_drive_account_required">Google Drive backup is paused. Choose an account to resume.</string>
+    <string name="google_drive_choose_account">Choose Google Drive account</string>
     <string name="translate">Translate</string>
     <string name="notifications_not_enabled">Notifications are not enabled, allow to enable automatic check</string>
     <string name="system">System</string>

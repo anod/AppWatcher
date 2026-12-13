@@ -14,6 +14,7 @@ import com.anod.appwatcher.accounts.AuthTokenUnavailableException
 import com.anod.appwatcher.accounts.DeviceRegistrationException
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.backup.gdrive.GDriveSilentSignIn
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.database.AppListTable
@@ -80,6 +81,7 @@ class UpdateCheck(
     private val uploadDateParserCache: UploadDateParserCache,
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
+    private val driveSyncProblems: DriveSyncProblems,
     private val koin: Koin
 ) {
 
@@ -779,6 +781,7 @@ class UpdateCheck(
     }
 
     private suspend fun performGDriveSync(pref: Preferences, now: Long) {
+        val generation = driveSyncProblems.syncGeneration("UpdateCheck") ?: return
         val driveSyncTime = pref.lastDriveSyncTime
         if (driveSyncTime == (-1).toLong() || now > DateUtils.DAY_IN_MILLIS + driveSyncTime) {
             AppLog.d("DriveSync perform sync")
@@ -789,11 +792,11 @@ class UpdateCheck(
                 val googleAccount = signIn.signInLocked()
                 val worker = koin.get<GDriveSync> { parametersOf(googleAccount) }
                 worker.doSync()
-                pref.lastDriveSyncTime = System.currentTimeMillis()
+                driveSyncProblems.syncSucceeded(generation)
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
                     AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")
-                } else {
+                } else if (!driveSyncProblems.handle(e, "UpdateCheck", generation)) {
                     AppLog.e("Perform Google Drive sync exception: ${e.message}", "UpdateCheck", e)
                 }
             }
