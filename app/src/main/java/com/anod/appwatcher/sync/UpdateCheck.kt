@@ -58,6 +58,7 @@ import java.time.Instant
 import java.util.*
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLProtocolException
+import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -85,16 +86,9 @@ class UpdateCheck(
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
     private val koin: Koin,
-    private val timeouts: SyncTimeouts
+    /** Caps active sync time after acquiring the session; WorkManager cancellation also interrupts the session wait. */
+    private val syncTimeout: Duration
 ) {
-
-    /**
-     * Caps active sync time after acquiring the session. WorkManager cancellation also interrupts
-     * session acquisition, so waiting does not need a separate timeout or failure status.
-     */
-    class SyncTimeouts(
-        val syncMillis: Long
-    )
 
     class SyncResult(
         val success: Boolean,
@@ -159,7 +153,7 @@ class UpdateCheck(
         AppLog.i("Perform ${if (manualSync) "manual" else "scheduled"} sync", "UpdateCheck")
         val schedule = Schedule(manualSync)
         return try {
-            withTimeout(timeouts.syncMillis) {
+            withTimeout(syncTimeout) {
                 syncSerialized(schedule, manualSync)
             }
         } catch (e: CancellationException) {

@@ -6,7 +6,6 @@ import android.app.Notification
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.text.format.DateUtils
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -45,6 +44,9 @@ import java.io.IOException
 import java.net.UnknownHostException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -139,7 +141,7 @@ class UpdateCheckRegistrationTest {
             coordinator,
             deviceRegistrationNotification
         )
-        updateCheck = createUpdateCheck(UpdateCheck.SyncTimeouts(syncMillis = 6 * DateUtils.MINUTE_IN_MILLIS))
+        updateCheck = createUpdateCheck(6.minutes)
         previousListener = AppLog.instance.listener
         AppLog.instance.listener = object : AppLog.Listener {
             override fun onLogException(tr: Throwable) {
@@ -158,7 +160,7 @@ class UpdateCheckRegistrationTest {
         koin.close()
     }
 
-    private fun createUpdateCheck(timeouts: UpdateCheck.SyncTimeouts): UpdateCheck {
+    private fun createUpdateCheck(syncTimeout: Duration): UpdateCheck {
         val context = ApplicationProvider.getApplicationContext<Context>()
         return UpdateCheck(
             ApplicationContext(context),
@@ -172,7 +174,7 @@ class UpdateCheckRegistrationTest {
             coordinator,
             deviceRegistrationNotification,
             koin.koin,
-            timeouts
+            syncTimeout
         )
     }
 
@@ -180,7 +182,7 @@ class UpdateCheckRegistrationTest {
     fun stalledAuthTokenTimesOutRecordsInterruptedSyncAndReleasesSession() = runBlocking {
         preferences.account = preferences.account!!.copy(gfsId = "existing-id")
         tokenRelease = CountDownLatch(1)
-        val stalledUpdateCheck = createUpdateCheck(UpdateCheck.SyncTimeouts(syncMillis = 300L))
+        val stalledUpdateCheck = createUpdateCheck(300.milliseconds)
 
         assertEquals(-1, stalledUpdateCheck.perform(Data.EMPTY))
 

@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ShortcutManager
 import android.telephony.TelephonyManager
-import android.text.format.DateUtils
 import android.util.LruCache
 import androidx.core.content.ContextCompat.getSystemService
 import androidx.work.WorkManager
@@ -35,6 +34,7 @@ import info.anodsplace.notification.RealNotificationManager
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -116,7 +116,7 @@ fun createAppModule(): Module = module {
             deviceRegistrationNotification = get(),
             koin = getKoin(),
             // Below WorkManager's 10 minute execution limit, so a stalled sync records itself as interrupted.
-            timeouts = UpdateCheck.SyncTimeouts(syncMillis = 6 * DateUtils.MINUTE_IN_MILLIS)
+            syncTimeout = 6.minutes
         )
     }
 }

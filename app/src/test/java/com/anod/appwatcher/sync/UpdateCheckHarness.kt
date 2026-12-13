@@ -2,7 +2,6 @@ package com.anod.appwatcher.sync
 
 import android.accounts.Account
 import android.content.Context
-import android.text.format.DateUtils
 import androidx.room.Room
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AuthAccount
@@ -20,6 +19,7 @@ import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.DfeApi
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.net.NetworkConnectivity
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -72,7 +72,7 @@ internal class UpdateCheckHarness(val context: Context) {
             coordinator,
             deviceRegistrationNotification,
             koin.koin,
-            UpdateCheck.SyncTimeouts(syncMillis = 6 * DateUtils.MINUTE_IN_MILLIS)
+            6.minutes
         )
     }
 
