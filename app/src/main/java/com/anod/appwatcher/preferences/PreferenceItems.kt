@@ -15,6 +15,9 @@ private val appVersion: String
     get() = "%s (%d)".format(Locale.US, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
 
 private fun renderDriveSyncTime(prefs: Preferences, context: Context): String {
+    if (prefs.isDriveAccountSignInRequired) {
+        return context.getString(R.string.google_drive_account_required)
+    }
     val time = prefs.lastDriveSyncTime
     return if (time == (-1).toLong()) {
         context.getString(R.string.pref_descr_drive_sync_now, context.getString(R.string.never))
@@ -103,7 +106,7 @@ fun preferenceItems(
         ),
         PreferenceItem.Text(
             enabled = if (hasPlayServices && !inProgress) prefs.isDriveSyncEnabled else false,
-            titleRes = R.string.pref_title_drive_sync_now,
+            titleRes = if (prefs.isDriveAccountSignInRequired) R.string.google_drive_choose_account else R.string.pref_title_drive_sync_now,
             summary = if (hasPlayServices) renderDriveSyncTime(prefs, context) else "",
             key = "drive-sync-now"
         ),

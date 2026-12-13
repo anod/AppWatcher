@@ -229,13 +229,23 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
             )
             viewModelScope.launch {
                 try {
-                    gDriveSignIn.signIn()
-                    onGDriveLoginResult(true, -1)
+                    if (prefs.isDriveAccountSignInRequired) {
+                        AppLog.i("Requesting Google Drive account selection", "SettingsViewModel")
+                        emitAction(SettingsViewAction.GDriveErrorIntent(gDriveSignIn.accountSelectionIntent()))
+                    } else {
+                        gDriveSignIn.signIn()
+                        onGDriveLoginResult(true, -1)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Throwable) {
                     when (e) {
                         is GDriveSignIn.GoogleSignInRequestException -> emitAction(SettingsViewAction.GDriveErrorIntent(e.intent))
                         is GDriveSignIn.GoogleSignInFailedException -> onGDriveLoginResult(false, e.resultCode)
-                        else -> onGDriveLoginResult(false, 0)
+                        else -> {
+                            AppLog.e("Google Drive sign in failed", e)
+                            onGDriveLoginResult(false, 0)
+                        }
                     }
                 }
             }
@@ -254,6 +264,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
         viewModelScope.launch {
             try {
                 gDriveSignIn.onActivityResult(activityResult.resultCode, activityResult.data)
+                driveSyncProblems.accountSelected()
                 onGDriveLoginResult(true, -1)
             } catch (e: Throwable) {
                 when (e) {
@@ -265,6 +276,10 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncNow() {
+        if (prefs.isDriveAccountSignInRequired) {
+            gDriveSyncToggle(true)
+            return
+        }
         val googleAccount = GDriveSignIn.getLastSignedInAccount(context)
         if (googleAccount != null) {
             appScope.launch {

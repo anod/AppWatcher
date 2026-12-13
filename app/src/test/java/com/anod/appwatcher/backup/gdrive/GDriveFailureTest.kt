@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Data
 import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
 import com.anod.appwatcher.backup.DbJsonReader
@@ -19,6 +20,7 @@ import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.sync.SyncNotification
+import com.anod.appwatcher.sync.UpdateCheckHarness
 import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
@@ -95,6 +97,7 @@ class GDriveFailureTest {
             .allowMainThreadQueries()
             .build()
         BackupTransportShadow.reset()
+        BackupSignInShadow.accountLookups = 0
         BackupJsonWriterShadow.cacheDir = context.cacheDir
         BackupJsonWriterShadow.evictCache = false
         BackupJsonWriterShadow.otherEvictionDir = null
@@ -201,7 +204,7 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun removedDriveAccountWrappedByCredentialIsNotifiedOnce() = runBackup {
+    fun removedDriveAccountPausesFurtherUploadsBeforeLookingUpCachedCredentials() = runBackup {
         // GoogleAccountCredential wraps auth failures in GoogleAuthIOException, which only sets the cause and has no message.
         val removedAccount = GoogleAuthIOException(GoogleAuthException("AccountNotPresent"))
         assertEquals(null, removedAccount.message)
@@ -212,13 +215,36 @@ class GDriveFailureTest {
         assertEquals(DriveSyncProblem.AccountNotPresent, DriveSyncProblem.from(syncError))
 
         withUploadService { service ->
-            repeat(2) {
-                assertEquals(ListenableWorker.Result.failure(), service.doWork())
-            }
+            assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            val accountLookups = BackupSignInShadow.accountLookups
+            assertTrue(accountLookups > 0)
+            BackupTransportShadow.listFailure = null
+
+            assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            assertEquals(accountLookups, BackupSignInShadow.accountLookups)
+            assertEquals(null, BackupTransportShadow.uploaded)
+            assertTrue(service.prefs.isDriveAccountSignInRequired)
 
             assertEquals(DriveSyncProblem.AccountNotPresent.key, service.prefs.driveSyncProblem)
             assertEquals("Removed account must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifiedIds)
             assertTrue("Removed account must not be reported: ${service.reportedErrors}", service.reportedErrors.isEmpty())
+        }
+    }
+
+    @Test
+    fun maintenanceSkipsMissingDriveAccountWithoutStoppingPlayUpdates() = runBackup {
+        val harness = UpdateCheckHarness(context)
+        try {
+            harness.preferences.isDriveSyncEnabled = true
+            harness.preferences.isDriveAccountSignInRequired = true
+
+            assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+
+            assertEquals(0, BackupSignInShadow.accountLookups)
+            assertTrue(harness.preferences.lastUpdateTime > 0)
+            assertEquals(-1L, harness.preferences.lastDriveSyncTime)
+        } finally {
+            harness.close()
         }
     }
 
@@ -631,11 +657,14 @@ class BackupCredentialShadow {
 @Implements(GoogleSignIn::class, isInAndroidSdk = false)
 class BackupSignInShadow {
     companion object {
+        var accountLookups = 0
+
         @JvmStatic
         @Implementation
-        fun getLastSignedInAccount(context: Context): GoogleSignInAccount = GoogleSignInAccount.fromAccount(
-            Account("backup-test@example.invalid", "com.google")
-        )
+        fun getLastSignedInAccount(context: Context): GoogleSignInAccount {
+            accountLookups++
+            return GoogleSignInAccount.fromAccount(Account("backup-test@example.invalid", "com.google"))
+        }
     }
 }
 

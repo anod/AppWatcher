@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,10 +48,11 @@ class DriveSyncProblemsTest {
         assertTrue(problems.handle(removedAccount, TAG))
         assertTrue(notifications.posted.isEmpty())
         assertEquals(null, preferences.driveSyncProblem)
+        assertTrue(preferences.isDriveAccountSignInRequired)
 
         notifications.areNotificationsEnabled = true
         repeat(2) {
-            assertTrue(problems.handle(removedAccount, TAG))
+            assertFalse(problems.canSync(TAG))
         }
 
         assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.posted.map { it.first })
@@ -70,6 +72,29 @@ class DriveSyncProblemsTest {
 
         assertTrue(notifications.posted.isEmpty())
         assertEquals(null, preferences.driveSyncProblem)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(problems.canSync(TAG))
+    }
+
+    @Test
+    fun accountPauseSurvivesRecreationAndClearingUntilAnAccountIsSelected() {
+        val notifications = TestNotificationManager()
+        val preferences = preferences(notifications)
+        DriveSyncProblems(ApplicationContext(app), notifications, preferences).handle(removedAccount, TAG)
+        val restoredPreferences = preferences(notifications)
+        val restoredProblems = DriveSyncProblems(ApplicationContext(app), notifications, restoredPreferences)
+
+        restoredProblems.clear()
+        assertFalse(restoredProblems.canSync(TAG))
+        assertTrue(restoredPreferences.isDriveAccountSignInRequired)
+        restoredPreferences.lastDriveSyncTime = 123L
+
+        restoredProblems.accountSelected()
+
+        assertTrue(restoredProblems.canSync(TAG))
+        assertFalse(restoredPreferences.isDriveAccountSignInRequired)
+        assertEquals(null, restoredPreferences.driveSyncProblem)
+        assertEquals(-1L, restoredPreferences.lastDriveSyncTime)
     }
 
     @Test

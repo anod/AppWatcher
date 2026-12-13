@@ -112,6 +112,10 @@ class Preferences(
             if (value == null) remove(DRIVE_SYNC_PROBLEM) else putString(DRIVE_SYNC_PROBLEM, value)
         }.apply()
 
+    var isDriveAccountSignInRequired: Boolean
+        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, false)
+        set(value) = devicePreferences.edit().putBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, value).apply()
+
     val deviceConfigRevision: Int
         get() = devicePreferences.getInt(DEVICE_CONFIG_REVISION, 0)
 
@@ -334,6 +338,7 @@ class Preferences(
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
         private const val DRIVE_SYNC_PROBLEM = "drive_sync_problem"
+        private const val DRIVE_ACCOUNT_SIGN_IN_REQUIRED = "drive_account_sign_in_required"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"
         private const val SORT_INDEX = "sort_index"

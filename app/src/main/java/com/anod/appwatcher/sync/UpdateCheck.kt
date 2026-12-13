@@ -781,6 +781,9 @@ class UpdateCheck(
     }
 
     private suspend fun performGDriveSync(pref: Preferences, now: Long) {
+        if (!driveSyncProblems.canSync("UpdateCheck")) {
+            return
+        }
         val driveSyncTime = pref.lastDriveSyncTime
         if (driveSyncTime == (-1).toLong() || now > DateUtils.DAY_IN_MILLIS + driveSyncTime) {
             AppLog.d("DriveSync perform sync")

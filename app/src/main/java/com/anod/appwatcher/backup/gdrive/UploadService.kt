@@ -53,6 +53,10 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
 
     override suspend fun doWork(): Result {
         AppLog.d("Scheduled call executed. Id: $id")
+        val driveSyncProblems = get<DriveSyncProblems>()
+        if (!driveSyncProblems.canSync(TAG)) {
+            return Result.failure()
+        }
         AppLog.d("DriveSync perform upload")
 
         val googleAccount = GDriveSignIn.getLastSignedInAccount(applicationContext)
@@ -62,7 +66,6 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         }
 
         val worker = get<GDriveUpload> { parametersOf(googleAccount) }
-        val driveSyncProblems = get<DriveSyncProblems>()
         try {
             worker.doUploadInBackground()
         } catch (e: CancellationException) {

@@ -54,14 +54,34 @@ class DriveSyncProblems(
         val problem = DriveSyncProblem.from(error) ?: return false
         AppLog.w("Google Drive backup paused: ${problem.key}", tag)
         synchronized(lock) {
-            // Skip late failures of a transfer that outlived disabling backup, and remember the problem only once
-            // it is shown, so a later failure notifies after notifications are allowed.
-            if (preferences.isDriveSyncEnabled && preferences.driveSyncProblem != problem.key && canNotify()) {
-                notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification(problem))
-                preferences.driveSyncProblem = problem.key
+            if (problem == DriveSyncProblem.AccountNotPresent) {
+                preferences.isDriveAccountSignInRequired = true
             }
+            notifyProblem(if (preferences.isDriveAccountSignInRequired) DriveSyncProblem.AccountNotPresent else problem)
         }
         return true
+    }
+
+    fun canSync(tag: String): Boolean = synchronized(lock) {
+        if (!preferences.isDriveSyncEnabled) {
+            return@synchronized false
+        }
+        if (preferences.isDriveAccountSignInRequired) {
+            AppLog.w("Google Drive backup paused: account selection required", tag)
+            notifyProblem(DriveSyncProblem.AccountNotPresent)
+            return@synchronized false
+        }
+        true
+    }
+
+    fun accountSelected() {
+        synchronized(lock) {
+            if (preferences.isDriveAccountSignInRequired) {
+                preferences.lastDriveSyncTime = -1L
+                preferences.isDriveAccountSignInRequired = false
+            }
+            clear()
+        }
     }
 
     /**
@@ -74,6 +94,13 @@ class DriveSyncProblems(
                 preferences.driveSyncProblem = null
                 notificationManager.cancel(SyncNotification.GMS_NOTIFICATION_ID)
             }
+        }
+    }
+
+    private fun notifyProblem(problem: DriveSyncProblem) {
+        if (preferences.isDriveSyncEnabled && preferences.driveSyncProblem != problem.key && canNotify()) {
+            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification(problem))
+            preferences.driveSyncProblem = problem.key
         }
     }
 
@@ -92,7 +119,7 @@ class DriveSyncProblems(
     private val DriveSyncProblem.message: Int
         get() = when (this) {
             DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_storage_full
-            DriveSyncProblem.AccountNotPresent -> R.string.no_gdrive_account
+            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_account_required
         }
 
     private fun DriveSyncProblem.resolution(): Intent = when (this) {

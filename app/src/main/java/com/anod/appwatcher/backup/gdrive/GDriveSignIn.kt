@@ -26,6 +26,7 @@ import java.util.concurrent.ExecutionException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.koin.java.KoinJavaComponent
 
 internal fun createGDriveSignInOptions(): GoogleSignInOptions = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
@@ -82,6 +83,20 @@ class GDriveSignIn(private val context: ApplicationContext) {
                 continuation.resume(Unit)
             }
         })
+    }
+
+    suspend fun accountSelectionIntent(): Intent {
+        val client = GoogleSignIn.getClient(context.actual, createGDriveSignInOptions())
+        suspendCancellableCoroutine<Unit> { continuation ->
+            client.signOut().addOnCompleteListener { task ->
+                when {
+                    task.isCanceled -> continuation.cancel()
+                    task.isSuccessful -> continuation.resume(Unit)
+                    else -> continuation.resumeWithException(task.exception ?: IllegalStateException("Google Drive sign out failed"))
+                }
+            }
+        }
+        return client.signInIntent
     }
 
     suspend fun onActivityResult(resultCode: Int, data: Intent?) = suspendCoroutine { continuation ->
