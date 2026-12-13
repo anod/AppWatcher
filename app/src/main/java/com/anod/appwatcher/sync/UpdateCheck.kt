@@ -133,6 +133,7 @@ class UpdateCheck(
         private const val BULK_SIZE = 20
         internal const val MAX_CHUNK_ATTEMPTS = 3
         private const val CHUNK_RETRY_DELAY_MILLIS = 250L
+
         // Drive maintenance runs inside the Play session, so a stalled transfer must not hold it.
         private const val DRIVE_SYNC_TIMEOUT_MILLIS = 2 * DateUtils.MINUTE_IN_MILLIS
         internal const val EXTRAS_MANUAL = "manual"
