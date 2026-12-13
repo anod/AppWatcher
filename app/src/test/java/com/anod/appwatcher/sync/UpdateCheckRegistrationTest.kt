@@ -3,15 +3,21 @@ package com.anod.appwatcher.sync
 import android.accounts.Account
 import android.app.Application
 import android.app.Notification
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.text.format.DateUtils
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.CrashlyticsExceptionFilter
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
+import com.anod.appwatcher.accounts.AccountSessionBusyException
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
@@ -20,7 +26,9 @@ import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.SchedulesTable
 import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.database.entities.Failed
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.Skipped
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
@@ -35,10 +43,18 @@ import info.anodsplace.framework.net.NetworkConnectivity
 import info.anodsplace.notification.NotificationManager
 import java.io.IOException
 import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -69,12 +85,19 @@ class UpdateCheckRegistrationTest {
     private lateinit var updateCheck: UpdateCheck
     private lateinit var initializer: AuthAccountInitializer
     private lateinit var deviceRegistrationNotification: DeviceRegistrationNotification
+    private lateinit var coordinator: PlaySessionCoordinator
+    private lateinit var notificationManager: NotificationManager
     private var previousListener: AppLog.Listener? = null
+    private val tokenRequested = CountDownLatch(1)
+    private var tokenRelease: CountDownLatch? = null
+
+    @Volatile
+    private var afterInsert: (table: String) -> Unit = {}
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val notificationManager = object : NotificationManager {
+        notificationManager = object : NotificationManager {
             override val areNotificationsEnabled = true
 
             override fun notify(notificationId: Int, notification: Notification) {
@@ -96,11 +119,17 @@ class UpdateCheckRegistrationTest {
             notificationManager
         )
         database = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java)
+            .openHelperFactory(InsertHookOpenHelperFactory { table -> afterInsert(table) })
             .allowMainThreadQueries()
             .build()
-        val coordinator = PlaySessionCoordinator()
+        coordinator = PlaySessionCoordinator()
         val tokenProvider = object : AccountAuthTokenProvider {
-            override fun getAuthToken(account: Account) = "token"
+            override fun getAuthToken(account: Account): String {
+                tokenRequested.countDown()
+                // Blocks like a lost AccountManager callback until interrupted.
+                tokenRelease?.await()
+                return "token"
+            }
             override fun invalidateAuthToken(token: String) = Unit
         }
         initializer = AuthAccountInitializer(
@@ -110,19 +139,7 @@ class UpdateCheckRegistrationTest {
             coordinator,
             deviceRegistrationNotification
         )
-        updateCheck = UpdateCheck(
-            ApplicationContext(context),
-            PackageStateCache(context.packageManager),
-            notificationManager,
-            database,
-            preferences,
-            NetworkConnectivity(context),
-            initializer,
-            UploadDateParserCache(),
-            coordinator,
-            deviceRegistrationNotification,
-            koin.koin
-        )
+        updateCheck = createUpdateCheck(UpdateCheck.SyncTimeouts(syncMillis = 6 * DateUtils.MINUTE_IN_MILLIS))
         previousListener = AppLog.instance.listener
         AppLog.instance.listener = object : AppLog.Listener {
             override fun onLogException(tr: Throwable) {
@@ -133,11 +150,148 @@ class UpdateCheckRegistrationTest {
 
     @After
     fun tearDown() {
+        tokenRelease?.countDown()
         AppLog.instance.listener = previousListener
         preferences.account = null
         database.close()
         appScope.cancel()
         koin.close()
+    }
+
+    private fun createUpdateCheck(timeouts: UpdateCheck.SyncTimeouts): UpdateCheck {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        return UpdateCheck(
+            ApplicationContext(context),
+            PackageStateCache(context.packageManager),
+            notificationManager,
+            database,
+            preferences,
+            NetworkConnectivity(context),
+            initializer,
+            UploadDateParserCache(),
+            coordinator,
+            deviceRegistrationNotification,
+            koin.koin,
+            timeouts
+        )
+    }
+
+    @Test
+    fun stalledAuthTokenTimesOutRecordsInterruptedSyncAndReleasesSession() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        tokenRelease = CountDownLatch(1)
+        val stalledUpdateCheck = createUpdateCheck(UpdateCheck.SyncTimeouts(syncMillis = 300L))
+
+        assertEquals(-1, stalledUpdateCheck.perform(Data.EMPTY))
+
+        val schedule = database.schedules().load().first().single()
+        assertEquals(Schedule.STATUS_INTERRUPTED, schedule.result)
+        assertTrue(schedule.result() is Failed)
+        assertTrue(schedule.finish >= schedule.start)
+        val diagnostic = reportedErrors.single()
+        assertTrue(diagnostic is SyncInterruptedException)
+        assertTrue(diagnostic.message!!, diagnostic.message!!.contains("interrupted by timeout"))
+        assertTrue(diagnostic.message!!, diagnostic.message!!.contains("failureKind=unexpected"))
+        assertEquals(false, CrashlyticsExceptionFilter.shouldIgnore(diagnostic) { true })
+
+        tokenRelease = null
+        assertEquals(0, updateCheck.perform(Data.EMPTY))
+        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().first().result)
+        assertEquals(1, reportedErrors.size)
+    }
+
+    @Test
+    fun stoppedSyncRecordsInterruptedRun() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        tokenRelease = CountDownLatch(1)
+
+        val sync = launch(Dispatchers.Default) {
+            updateCheck.perform(Data.EMPTY)
+        }
+        assertTrue(tokenRequested.await(5, TimeUnit.SECONDS))
+        sync.cancelAndJoin()
+
+        assertEquals(Schedule.STATUS_INTERRUPTED, database.schedules().load().first().single().result)
+        val message = reportedErrors.single().message!!
+        assertTrue(message, message.contains("interrupted by cancellation"))
+        assertTrue(message, message.contains("failureKind=expected-transient"))
+    }
+
+    @Test
+    fun cancelledSessionWaitDoesNotRecordFailedSyncOrReleaseHolder() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        val holderStarted = CompletableDeferred<Unit>()
+        val holder = launch(Dispatchers.Default) {
+            coordinator.withSession {
+                holderStarted.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        holderStarted.await()
+        val sync = launch(start = CoroutineStart.UNDISPATCHED) {
+            updateCheck.perform(Data.EMPTY)
+        }
+        sync.cancelAndJoin()
+
+        assertTrue(database.schedules().load().first().isEmpty())
+        assertTrue(reportedErrors.isEmpty())
+        val busy = runCatching { coordinator.withUserInitiatedSession {} }.exceptionOrNull()
+        assertTrue("The cancelled waiter must not release the holder's session: $busy", busy is AccountSessionBusyException)
+        holder.cancelAndJoin()
+
+        assertEquals(0, updateCheck.perform(Data.EMPTY))
+        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().single().result)
+        assertTrue(reportedErrors.isEmpty())
+    }
+
+    @Test
+    fun earlyFinishedSyncIsNotReportedAsInterrupted() = runBlocking {
+        preferences.account = null
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+
+        val schedules = database.schedules().load().first()
+        assertEquals(2, schedules.size)
+        assertTrue(schedules.all { it.result == Schedule.STATUS_FAILED_NO_ACCOUNT })
+        assertTrue(reportedErrors.isEmpty())
+    }
+
+    @Test
+    fun cancellationWhileSavingTheStartedSyncMarksThatRowInterrupted() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+
+        cancelWhenHistoryRowIsInserted()
+
+        val schedule = database.schedules().load().first().single()
+        assertEquals(Schedule.STATUS_INTERRUPTED, schedule.result)
+        val message = reportedErrors.single().message!!
+        assertTrue(message, message.contains("sync #${schedule.id} interrupted by cancellation"))
+    }
+
+    @Test
+    fun cancellationWhileSavingAnEarlyResultKeepsThatResult() = runBlocking {
+        preferences.account = null
+
+        cancelWhenHistoryRowIsInserted()
+
+        assertEquals(Schedule.STATUS_FAILED_NO_ACCOUNT, database.schedules().load().first().single().result)
+        assertTrue("A recorded result must not be reported as interrupted: $reportedErrors", reportedErrors.isEmpty())
+    }
+
+    /** Cancels a scheduled sync while its first history row is committing, before the insert returns its id. */
+    private suspend fun cancelWhenHistoryRowIsInserted() = coroutineScope {
+        val sync = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            updateCheck.perform(Data.EMPTY)
+        }
+        afterInsert = { table ->
+            if (table == SchedulesTable.TABLE) {
+                afterInsert = {}
+                sync.cancel()
+            }
+        }
+        sync.join()
+        assertTrue(sync.isCancelled)
     }
 
     @Test
@@ -305,5 +459,23 @@ class UpdateCheckRegistrationTest {
         assertEquals(0, dfeApi.checkInCalls)
         assertTrue(notifications.isEmpty())
         assertTrue(reportedErrors.isEmpty())
+    }
+}
+
+/** Calls [afterInsert] once a row is inserted, while its transaction is still committing. */
+private class InsertHookOpenHelperFactory(
+    private val afterInsert: (table: String) -> Unit
+) : SupportSQLiteOpenHelper.Factory {
+    private val delegate = FrameworkSQLiteOpenHelperFactory()
+
+    override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+        val helper = delegate.create(configuration)
+        return object : SupportSQLiteOpenHelper by helper {
+            override val writableDatabase: SupportSQLiteDatabase
+                get() = object : SupportSQLiteDatabase by helper.writableDatabase {
+                    override fun insert(table: String, conflictAlgorithm: Int, values: ContentValues): Long =
+                        helper.writableDatabase.insert(table, conflictAlgorithm, values).also { afterInsert(table) }
+                }
+        }
     }
 }

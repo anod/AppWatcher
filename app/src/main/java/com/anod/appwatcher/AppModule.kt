@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ShortcutManager
 import android.telephony.TelephonyManager
+import android.text.format.DateUtils
 import android.util.LruCache
 import androidx.core.content.ContextCompat.getSystemService
 import androidx.work.WorkManager
@@ -113,7 +114,9 @@ fun createAppModule(): Module = module {
             playSessionCoordinator = get(),
             uploadDateParserCache = get(),
             deviceRegistrationNotification = get(),
-            koin = getKoin()
+            koin = getKoin(),
+            // Below WorkManager's 10 minute execution limit, so a stalled sync records itself as interrupted.
+            timeouts = UpdateCheck.SyncTimeouts(syncMillis = 6 * DateUtils.MINUTE_IN_MILLIS)
         )
     }
 }

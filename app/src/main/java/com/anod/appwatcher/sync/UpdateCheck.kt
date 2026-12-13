@@ -60,8 +60,11 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.koin.core.Koin
 import org.koin.core.parameter.parametersOf
 
@@ -81,8 +84,17 @@ class UpdateCheck(
     private val uploadDateParserCache: UploadDateParserCache,
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
-    private val koin: Koin
+    private val koin: Koin,
+    private val timeouts: SyncTimeouts
 ) {
+
+    /**
+     * Caps active sync time after acquiring the session. WorkManager cancellation also interrupts
+     * session acquisition, so waiting does not need a separate timeout or failure status.
+     */
+    class SyncTimeouts(
+        val syncMillis: Long
+    )
 
     class SyncResult(
         val success: Boolean,
@@ -142,15 +154,54 @@ class UpdateCheck(
         performSerialized(extras)
     }
 
-    private suspend fun performSerialized(extras: Data): Int = withContext(Dispatchers.Default) {
+    private suspend fun performSerialized(extras: Data): Int {
         val manualSync = extras.getBoolean(EXTRAS_MANUAL, false)
         AppLog.i("Perform ${if (manualSync) "manual" else "scheduled"} sync", "UpdateCheck")
         val schedule = Schedule(manualSync)
+        return try {
+            withTimeout(timeouts.syncMillis) {
+                syncSerialized(schedule, manualSync)
+            }
+        } catch (e: CancellationException) {
+            val timedOut = e is TimeoutCancellationException
+            withContext(NonCancellable) {
+                recordInterruptedSync(schedule, timedOut)
+            }
+            if (timedOut) -1 else throw e
+        }
+    }
 
+    private suspend fun recordInterruptedSync(schedule: Schedule, timedOut: Boolean) {
+        try {
+            val interrupted = schedule.finish(Schedule.STATUS_INTERRUPTED)
+            val recorded = if (schedule.id == -1L) {
+                SchedulesTable.Queries.save(interrupted, database)
+                true
+            } else {
+                database.schedules().markInterrupted(schedule.id, interrupted.finish) > 0
+            }
+            val durationMs = interrupted.finish - interrupted.start
+            val reason = if (timedOut) "timeout" else "cancellation"
+            val message = "${if (schedule.reason == Schedule.REASON_MANUAL) "manual" else "scheduled"} " +
+                "sync #${interrupted.id} interrupted by $reason; " +
+                "started=${Instant.ofEpochMilli(interrupted.start)}; " +
+                "durationMs=$durationMs; " +
+                "failureKind=${if (timedOut) "unexpected" else "expected-transient"}"
+            if (recorded) {
+                AppLog.e(message, "UpdateCheck", SyncInterruptedException(message))
+            } else {
+                AppLog.w("$message (result already recorded)", "UpdateCheck")
+            }
+        } catch (e: Exception) {
+            AppLog.e("Cannot record interrupted sync", "UpdateCheck", e)
+        }
+    }
+
+    private suspend fun syncSerialized(schedule: Schedule, manualSync: Boolean): Int = withContext(Dispatchers.Default) {
         val account = preferences.account
         if (account == null) {
             AppLog.w("No active account, skipping sync...", "UpdateCheck")
-            SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_FAILED_NO_ACCOUNT), database)
+            saveFailedSchedule(schedule, Schedule.STATUS_FAILED_NO_ACCOUNT)
             return@withContext -1
         }
 
@@ -158,12 +209,12 @@ class UpdateCheck(
         if (!manualSync) {
             if (preferences.isWifiOnly && !networkConnection.isWifiEnabled) {
                 AppLog.i("Wifi not enabled, skipping update check....", "UpdateCheck")
-                SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SKIPPED_NO_WIFI), database)
+                saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_NO_WIFI)
                 return@withContext -1
             }
             val updateTime = preferences.lastUpdateTime
             if (updateTime != (-1).toLong() && System.currentTimeMillis() - updateTime < ONE_SEC_IN_MILLIS) {
-                SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SKIPPED_MIN_TIME), database)
+                saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_MIN_TIME)
                 AppLog.i("Last update less than second, skipping...", "UpdateCheck")
                 return@withContext -1
             }
@@ -226,9 +277,7 @@ class UpdateCheck(
             )
         }
 
-        if (syncResult.success) {
-            SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SUCCESS, syncResult.checked, syncResult.updates.size, syncResult.unavailable), database)
-        } else {
+        if (!syncResult.success) {
             return@withContext finishFailedSyncWithDiagnostics(
                 schedule = schedule,
                 status = Schedule.STATUS_FAILED,
@@ -243,17 +292,25 @@ class UpdateCheck(
             AppLog.e("Cannot parse update upload date")
         }
 
-        val now = System.currentTimeMillis()
-        preferences.lastUpdateTime = now
+        // Finishes the non-cancellable commit begun in doSync; nothing between the two may suspend. A
+        // cancellation between committed updates and their unread flag and notification would let the
+        // next sync drop them unannounced.
+        val now = withContext(NonCancellable) {
+            SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SUCCESS, syncResult.checked, updatedApps.size, syncResult.unavailable), database)
 
-        if (!manualSync &&
-            updatedApps.isNotEmpty() &&
-            (updatedApps.firstOrNull { it.isNewUpdate } != null) &&
-            lastUpdatesViewed) {
-            preferences.isLastUpdatesViewed = false
+            val now = System.currentTimeMillis()
+            preferences.lastUpdateTime = now
+
+            if (!manualSync &&
+                updatedApps.isNotEmpty() &&
+                (updatedApps.firstOrNull { it.isNewUpdate } != null) &&
+                lastUpdatesViewed) {
+                preferences.isLastUpdatesViewed = false
+            }
+
+            notifyIfNeeded(manualSync, updatedApps, schedule)
+            now
         }
-
-        notifyIfNeeded(manualSync, updatedApps, schedule)
 
         performMaintenance(manualSync, now)
 
@@ -341,18 +398,23 @@ class UpdateCheck(
         // chunks applied. That is safe: a row and its changelog still commit together, app rows
         // carry no cross-row invariant, and the next sync re-fetches and reconciles whatever the
         // failed run did not reach.
-        val updatedApps = mutableListOf<UpdatedApp>()
-        for ((localApps, documents) in fetchedChunks) {
-            val pendingUpdates = prepareAppUpdates(
-                documents,
-                localApps,
-                lastUpdatesViewed,
-                releaseDetails,
-                syncId,
-                verboseDiagnostics,
-                installedPackageStates
-            )
-            updatedApps.addAll(applyAppUpdates(pendingUpdates, database))
+        // Cancellation is deferred from here: committed updates must reach the unread flag and
+        // notification that syncSerialized records, also non-cancellable.
+        val updatedApps = withContext(NonCancellable) {
+            val updatedApps = mutableListOf<UpdatedApp>()
+            for ((localApps, documents) in fetchedChunks) {
+                val pendingUpdates = prepareAppUpdates(
+                    documents,
+                    localApps,
+                    lastUpdatesViewed,
+                    releaseDetails,
+                    syncId,
+                    verboseDiagnostics,
+                    installedPackageStates
+                )
+                updatedApps.addAll(applyAppUpdates(pendingUpdates, database))
+            }
+            updatedApps
         }
 
         val checked = localAppChunks.sumOf { it.size }
@@ -466,6 +528,8 @@ class UpdateCheck(
     private suspend fun saveFailedSchedule(schedule: Schedule, status: Int): Schedule {
         val failedSchedule = schedule.finish(status)
         SchedulesTable.Queries.save(failedSchedule, database)
+        // Keeps a later interruption from inserting a second row for this run.
+        schedule.id = failedSchedule.id
         return failedSchedule
     }
 
@@ -1076,6 +1140,9 @@ internal enum class SyncFailureStage(val value: String) {
     SESSION_INITIALIZATION("session-initialization"),
     PLAY_STORE_UPDATE_CHECK("play-store-update-check")
 }
+
+/** Reported when a sync stops without recording a result; carries no cause so crash filters keep it. */
+internal class SyncInterruptedException(message: String) : Exception(message)
 
 internal class SyncFailureException(
     schedule: Schedule,
