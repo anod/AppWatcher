@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,14 +46,14 @@ class DriveSyncProblemsTest {
         val preferences = preferences(notifications)
         val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
 
-        assertTrue(problems.handle(removedAccount, TAG))
+        assertTrue(problems.handle(removedAccount, TAG, checkNotNull(problems.syncGeneration(TAG))))
         assertTrue(notifications.posted.isEmpty())
         assertEquals(null, preferences.driveSyncProblem)
         assertTrue(preferences.isDriveAccountSignInRequired)
 
         notifications.areNotificationsEnabled = true
         repeat(2) {
-            assertFalse(problems.canSync(TAG))
+            assertEquals(null, problems.syncGeneration(TAG))
         }
 
         assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.posted.map { it.first })
@@ -68,30 +69,31 @@ class DriveSyncProblemsTest {
         val preferences = preferences(notifications)
         val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
 
-        assertTrue(problems.handle(removedAccount, TAG))
+        assertTrue(problems.handle(removedAccount, TAG, checkNotNull(problems.syncGeneration(TAG))))
 
         assertTrue(notifications.posted.isEmpty())
         assertEquals(null, preferences.driveSyncProblem)
         assertTrue(preferences.isDriveAccountSignInRequired)
-        assertFalse(problems.canSync(TAG))
+        assertEquals(null, problems.syncGeneration(TAG))
     }
 
     @Test
     fun accountPauseSurvivesRecreationAndClearingUntilAnAccountIsSelected() {
         val notifications = TestNotificationManager()
         val preferences = preferences(notifications)
-        DriveSyncProblems(ApplicationContext(app), notifications, preferences).handle(removedAccount, TAG)
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        problems.handle(removedAccount, TAG, checkNotNull(problems.syncGeneration(TAG)))
         val restoredPreferences = preferences(notifications)
         val restoredProblems = DriveSyncProblems(ApplicationContext(app), notifications, restoredPreferences)
 
         restoredProblems.clear()
-        assertFalse(restoredProblems.canSync(TAG))
+        assertEquals(null, restoredProblems.syncGeneration(TAG))
         assertTrue(restoredPreferences.isDriveAccountSignInRequired)
         restoredPreferences.lastDriveSyncTime = 123L
 
         restoredProblems.accountSelected()
 
-        assertTrue(restoredProblems.canSync(TAG))
+        assertNotNull(restoredProblems.syncGeneration(TAG))
         assertFalse(restoredPreferences.isDriveAccountSignInRequired)
         assertEquals(null, restoredPreferences.driveSyncProblem)
         assertEquals(-1L, restoredPreferences.lastDriveSyncTime)
@@ -102,12 +104,37 @@ class DriveSyncProblemsTest {
         val notifications = TestNotificationManager()
         val preferences = preferences(notifications)
         val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        val generation = checkNotNull(problems.syncGeneration(TAG))
         preferences.isDriveSyncEnabled = false
 
-        assertTrue(problems.handle(removedAccount, TAG))
+        assertTrue(problems.handle(removedAccount, TAG, generation))
 
         assertTrue(notifications.posted.isEmpty())
         assertEquals(null, preferences.driveSyncProblem)
+    }
+
+    @Test
+    fun lateResultsFromTheOldAccountCannotPauseOrMarkTheReplacementAsSynced() {
+        val notifications = TestNotificationManager()
+        val preferences = preferences(notifications)
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        val oldGeneration = checkNotNull(problems.syncGeneration(TAG))
+        problems.handle(removedAccount, TAG, oldGeneration)
+
+        problems.accountSelected()
+        val replacementGeneration = checkNotNull(problems.syncGeneration(TAG))
+        val notificationCount = notifications.posted.size
+        problems.handle(removedAccount, TAG, oldGeneration)
+        problems.syncSucceeded(oldGeneration)
+
+        assertFalse(preferences.isDriveAccountSignInRequired)
+        assertEquals(null, preferences.driveSyncProblem)
+        assertEquals(-1L, preferences.lastDriveSyncTime)
+        assertEquals(notificationCount, notifications.posted.size)
+
+        problems.handle(removedAccount, TAG, replacementGeneration)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertEquals(notificationCount + 1, notifications.posted.size)
     }
 
     @Test
@@ -130,8 +157,9 @@ class DriveSyncProblemsTest {
         }
         val preferences = preferences(notifications)
         val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        val generation = checkNotNull(problems.syncGeneration(TAG))
 
-        val failure = thread { problems.handle(removedAccount, TAG) }
+        val failure = thread { problems.handle(removedAccount, TAG, generation) }
         assertTrue(notifyStarted.await(10, TimeUnit.SECONDS))
         val success = thread { problems.clear() }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)

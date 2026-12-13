@@ -3,6 +3,7 @@ package com.anod.appwatcher.preferences
 import android.app.Activity
 import android.app.Application
 import android.app.Notification
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
@@ -34,6 +35,7 @@ import com.anod.appwatcher.sync.SyncNotification
 import com.anod.appwatcher.sync.SyncScheduler
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInClient
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
 import com.google.android.gms.tasks.Task
@@ -92,6 +94,8 @@ class SettingsViewModelTest {
         DiagnosticAllowlist(setOf(DiagnosticAccounts.hash("diagnostic-account")))
     )
     private val originalLogger = AppLog.logger
+    private val originalListener = AppLog.instance.listener
+    private val reportedErrors = CopyOnWriteArrayList<Throwable>()
     private val viewModelStore = ViewModelStore()
     private val actions = CopyOnWriteArrayList<SettingsViewAction>()
     private val backupUri = Uri.parse("content://com.anod.appwatcher.test/backup.json")
@@ -101,6 +105,11 @@ class SettingsViewModelTest {
 
     @Before
     fun setUp() {
+        AppLog.instance.listener = object : AppLog.Listener {
+            override fun onLogException(tr: Throwable) {
+                reportedErrors += tr
+            }
+        }
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         database = Room.inMemoryDatabaseBuilder(app, AppsDatabase::class.java).allowMainThreadQueries().build()
         val recorder = DiagnosticRecorder(app, preferences, CoroutineScope(recorderJob + Dispatchers.IO), workInfos = { emptyList() })
@@ -116,6 +125,7 @@ class SettingsViewModelTest {
         runBlocking { recorderJob.cancelAndJoin() }
         appScope.cancel()
         AppLog.logger = originalLogger
+        AppLog.instance.listener = originalListener
     }
 
     private fun start() {
@@ -433,9 +443,11 @@ class SettingsViewModelTest {
         preferences.isDriveSyncEnabled = true
         preferences.driveSyncProblem = DriveSyncProblem.StorageQuotaExceeded.key
         start()
+        val problems = GlobalContext.get().get<DriveSyncProblems>()
+        val generation = checkNotNull(problems.syncGeneration("test"))
 
         send(SettingsViewEvent.GDriveSyncToggle(false))
-        val lateFailureHandled = GlobalContext.get().get<DriveSyncProblems>().handle(IOException("AccountNotPresent"), "test")
+        val lateFailureHandled = problems.handle(IOException("AccountNotPresent"), "test", generation)
 
         assertTrue(lateFailureHandled)
         assertEquals(null, preferences.driveSyncProblem)
@@ -445,6 +457,7 @@ class SettingsViewModelTest {
 
     @Test
     fun syncNowWithoutASignedInAccountExplainsWhyNothingHappened() {
+        preferences.isDriveSyncEnabled = true
         start()
 
         send(SettingsViewEvent.GDriveSyncNow)
@@ -616,7 +629,7 @@ class SettingsViewModelTest {
         DriveAccountSelectionClientShadow.signOutResult.setException(IOException("Cannot reset Drive session"))
         awaitUntil("the sign-in error") { actions.isNotEmpty() }
 
-        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertEquals(reportedErrors.joinToString { it.stackTraceToString() }, listOf("signOut"), DriveAccountSelectionClientShadow.calls)
         assertTrue(preferences.isDriveAccountSignInRequired)
         assertFalse(preferences.isDriveSyncEnabled)
         assertTrue(actions.single() is SettingsViewAction.ShowToast)
@@ -631,7 +644,7 @@ class SettingsViewModelTest {
 
         send(event)
 
-        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertEquals(reportedErrors.joinToString { it.stackTraceToString() }, listOf("signOut"), DriveAccountSelectionClientShadow.calls)
         assertTrue(actions.isEmpty())
         assertTrue(preferences.isDriveAccountSignInRequired)
         DriveAccountSelectionClientShadow.signOutResult.setResult(null)
@@ -645,6 +658,10 @@ class SettingsViewModelTest {
 
 @Implements(GoogleSignInClient::class, isInAndroidSdk = false)
 class DriveAccountSelectionClientShadow {
+    @Implementation
+    @Suppress("FunctionName")
+    fun __constructor__(context: Context, options: GoogleSignInOptions) = Unit
+
     @Implementation
     fun signOut(): Task<Void> {
         calls += "signOut"

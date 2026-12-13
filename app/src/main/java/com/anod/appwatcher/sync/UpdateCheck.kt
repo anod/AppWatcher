@@ -781,9 +781,7 @@ class UpdateCheck(
     }
 
     private suspend fun performGDriveSync(pref: Preferences, now: Long) {
-        if (!driveSyncProblems.canSync("UpdateCheck")) {
-            return
-        }
+        val generation = driveSyncProblems.syncGeneration("UpdateCheck") ?: return
         val driveSyncTime = pref.lastDriveSyncTime
         if (driveSyncTime == (-1).toLong() || now > DateUtils.DAY_IN_MILLIS + driveSyncTime) {
             AppLog.d("DriveSync perform sync")
@@ -794,12 +792,11 @@ class UpdateCheck(
                 val googleAccount = signIn.signInLocked()
                 val worker = koin.get<GDriveSync> { parametersOf(googleAccount) }
                 worker.doSync()
-                pref.lastDriveSyncTime = System.currentTimeMillis()
-                driveSyncProblems.clear()
+                driveSyncProblems.syncSucceeded(generation)
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
                     AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")
-                } else if (!driveSyncProblems.handle(e, "UpdateCheck")) {
+                } else if (!driveSyncProblems.handle(e, "UpdateCheck", generation)) {
                     AppLog.e("Perform Google Drive sync exception: ${e.message}", "UpdateCheck", e)
                 }
             }

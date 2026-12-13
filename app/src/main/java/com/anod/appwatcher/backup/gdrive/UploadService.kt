@@ -12,7 +12,6 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.anod.appwatcher.AppWatcherActivity
-import com.anod.appwatcher.utils.prefs
 import info.anodsplace.applog.AppLog
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -54,9 +53,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun doWork(): Result {
         AppLog.d("Scheduled call executed. Id: $id")
         val driveSyncProblems = get<DriveSyncProblems>()
-        if (!driveSyncProblems.canSync(TAG)) {
-            return Result.failure()
-        }
+        val generation = driveSyncProblems.syncGeneration(TAG) ?: return Result.failure()
         AppLog.d("DriveSync perform upload")
 
         val googleAccount = GDriveSignIn.getLastSignedInAccount(applicationContext)
@@ -73,7 +70,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         } catch (e: Exception) {
             val recoverable = DriveService.extractUserRecoverableException(e)
             if (recoverable == null) {
-                if (!driveSyncProblems.handle(e, TAG)) {
+                if (!driveSyncProblems.handle(e, TAG, generation)) {
                     AppLog.e("UploadService::doWork - ${e.message}", e)
                 }
             } else {
@@ -91,8 +88,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
             return Result.failure()
         }
 
-        prefs.lastDriveSyncTime = System.currentTimeMillis()
-        driveSyncProblems.clear()
+        driveSyncProblems.syncSucceeded(generation)
         return Result.success()
     }
 }

@@ -48,12 +48,17 @@ class DriveSyncProblems(
 ) {
     // UpdateCheck and UploadService can fail or succeed concurrently; keep each preference + notification update atomic.
     private val lock = Any()
+    private var accountGeneration = 0
 
     /** Returns false when [error] is not a known user problem and should be reported as usual. */
-    fun handle(error: Throwable, tag: String): Boolean {
+    fun handle(error: Throwable, tag: String, generation: Int): Boolean {
         val problem = DriveSyncProblem.from(error) ?: return false
-        AppLog.w("Google Drive backup paused: ${problem.key}", tag)
         synchronized(lock) {
+            if (generation != accountGeneration) {
+                AppLog.i("Ignoring Google Drive problem from a previous account session", tag)
+                return true
+            }
+            AppLog.w("Google Drive backup paused: ${problem.key}", tag)
             if (problem == DriveSyncProblem.AccountNotPresent) {
                 preferences.isDriveAccountSignInRequired = true
             }
@@ -62,20 +67,30 @@ class DriveSyncProblems(
         return true
     }
 
-    fun canSync(tag: String): Boolean = synchronized(lock) {
+    fun syncGeneration(tag: String): Int? = synchronized(lock) {
         if (!preferences.isDriveSyncEnabled) {
-            return@synchronized false
+            return@synchronized null
         }
         if (preferences.isDriveAccountSignInRequired) {
             AppLog.w("Google Drive backup paused: account selection required", tag)
             notifyProblem(DriveSyncProblem.AccountNotPresent)
-            return@synchronized false
+            return@synchronized null
         }
-        true
+        accountGeneration
+    }
+
+    fun syncSucceeded(generation: Int) {
+        synchronized(lock) {
+            if (generation == accountGeneration) {
+                preferences.lastDriveSyncTime = System.currentTimeMillis()
+                clear()
+            }
+        }
     }
 
     fun accountSelected() {
         synchronized(lock) {
+            accountGeneration++
             if (preferences.isDriveAccountSignInRequired) {
                 preferences.lastDriveSyncTime = -1L
                 preferences.isDriveAccountSignInRequired = false
