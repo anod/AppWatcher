@@ -1,6 +1,7 @@
 package com.anod.appwatcher.accounts
 
 import android.accounts.Account
+import android.accounts.AuthenticatorException
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
@@ -13,6 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,7 +53,7 @@ class AuthRecoveringDfeApiTest {
             "expired-token",
             "fresh-token"
         )
-        val authToken = AuthTokenBlocking.create(tokenProvider)
+        val authToken = AuthTokenBlocking.create(tokenProvider, preferences)
         authToken.refreshToken(Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE))
         val delegate = FakeDfeApi().apply {
             detailsFailures.add(DfeServerError("Unauthorized", statusCode = 401, cause = null))
@@ -65,14 +68,53 @@ class AuthRecoveringDfeApiTest {
         assertEquals("fresh-token", authToken.token)
     }
 
+    @Test
+    fun successfulRecoveryResumesScheduledSync() = runBlocking {
+        val tokenProvider = RecordingTokenProvider("expired-token", "fresh-token")
+        val authToken = AuthTokenBlocking.create(tokenProvider, preferences)
+        authToken.refreshToken(Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE))
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        val delegate = FakeDfeApi().apply {
+            detailsFailures.add(DfeServerError("Unauthorized", statusCode = 401, cause = null))
+            detailsResponse = Details.DetailsResponse.getDefaultInstance()
+        }
+
+        AuthRecoveringDfeApi(delegate, authToken, preferences).details("details?doc=example")
+
+        assertFalse(preferences.isAccountSignInRequired)
+    }
+
+    @Test
+    fun recoveryForInaccessibleAccountRequiresSignIn() = runBlocking {
+        val tokenProvider = RecordingTokenProvider("expired-token")
+        val authToken = AuthTokenBlocking.create(tokenProvider, preferences)
+        authToken.refreshToken(Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE))
+        tokenProvider.accessible = false
+        val delegate = FakeDfeApi().apply {
+            detailsFailures.add(DfeServerError("Unauthorized", statusCode = 401, cause = null))
+        }
+
+        val error = runCatching {
+            AuthRecoveringDfeApi(delegate, authToken, preferences).details("details?doc=example")
+        }.exceptionOrNull()
+
+        assertTrue(error.toString(), error is AccountInaccessibleException)
+        assertTrue(preferences.isAccountSignInRequired)
+        assertEquals(1, delegate.detailsCalls)
+    }
+
     private class RecordingTokenProvider(vararg tokens: String) : AccountAuthTokenProvider {
         private val tokens = ArrayDeque(tokens.toList())
         val invalidatedTokens = mutableListOf<String>()
+        var accessible = true
 
-        override fun getAuthToken(account: Account): String = tokens.removeFirst()
+        override fun getAuthToken(account: Account): String =
+            if (accessible) tokens.removeFirst() else throw AuthenticatorException("The requested account is not visible")
 
         override fun invalidateAuthToken(token: String) {
             invalidatedTokens.add(token)
         }
+
+        override fun isAccessible(account: Account) = accessible
     }
 }
