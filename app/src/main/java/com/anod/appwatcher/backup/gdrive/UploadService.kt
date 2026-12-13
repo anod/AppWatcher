@@ -62,6 +62,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         }
 
         val worker = get<GDriveUpload> { parametersOf(googleAccount) }
+        val driveSyncProblems = get<DriveSyncProblems>()
         try {
             worker.doUploadInBackground()
         } catch (e: CancellationException) {
@@ -69,7 +70,9 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         } catch (e: Exception) {
             val recoverable = DriveService.extractUserRecoverableException(e)
             if (recoverable == null) {
-                AppLog.e("UploadService::doWork - ${e.message}", e)
+                if (!driveSyncProblems.handle(e, TAG)) {
+                    AppLog.e("UploadService::doWork - ${e.message}", e)
+                }
             } else {
                 AppLog.e("UploadService::doWork requires interactive sign in: ${e.message}", TAG)
             }
@@ -86,6 +89,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         }
 
         prefs.lastDriveSyncTime = System.currentTimeMillis()
+        driveSyncProblems.clear()
         return Result.success()
     }
 }

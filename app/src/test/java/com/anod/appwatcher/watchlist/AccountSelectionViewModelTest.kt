@@ -1,6 +1,7 @@
 package com.anod.appwatcher.watchlist
 
 import android.accounts.Account
+import android.accounts.AuthenticatorException
 import android.app.Application
 import android.content.Context
 import android.os.Looper
@@ -25,14 +26,20 @@ import com.anod.appwatcher.search.SearchViewEvent
 import com.anod.appwatcher.search.SearchViewModel
 import com.anod.appwatcher.search.SearchViewState
 import info.anodsplace.context.ApplicationContext
+import info.anodsplace.framework.net.NetworkConnectivity
 import info.anodsplace.notification.NotificationManager
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -105,6 +112,7 @@ class AccountSelectionViewModelTest {
                 single { database }
                 single { authToken }
                 single { initializer }
+                single { NetworkConnectivity(context) }
             })
         }
         viewModel = MainViewModel()
@@ -269,6 +277,85 @@ class AccountSelectionViewModelTest {
         assertEquals(secondAccount, viewModel.viewState.account?.name)
     }
 
+    @Test
+    fun appOpenAfterLostAccountAccessRequestsAccountSelection() = runBlocking {
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        val reopened = MainViewModel()
+        viewModelStore.put("reopened", reopened)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+        reopened.handleEvent(MainViewEvent.OnResume)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue("Sign-in must wait for the user's selection", tokenProvider.requestedAccounts.isEmpty())
+    }
+
+    @Test
+    fun resumeAfterSyncLostAccountAccessRequestsAccountSelectionOnce() = runBlocking {
+        preferences.versionCode = 0
+        tokenProvider.releaseFirst.countDown()
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        awaitFirstToken()
+        awaitUpgradeCheck()
+
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        assertEquals("Returning from the chooser must not reopen it", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
+    }
+
+    @Test
+    fun resumeRequestsAccountSelectionAgainForEachNewLossOfAccess() = runBlocking {
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        val reopened = MainViewModel()
+        viewModelStore.put("reopened", reopened)
+        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+        reopened.handleEvent(MainViewEvent.SetAccount(AccountSelectionResult.Canceled))
+        reopened.handleEvent(MainViewEvent.OnResume)
+        assertEquals("A canceled chooser must not reopen", null, awaitAccountSelectionRequest(reopened, timeoutMillis = 500))
+
+        // Access returns (e.g. via a manual sync) and is lost again by a later sync.
+        assertTrue(preferences.saveAccountSignInRequired(false))
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        reopened.handleEvent(MainViewEvent.OnResume)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+    }
+
+    @Test
+    fun refreshRequestsAccountSelectionWhileSignInIsRequired() = runBlocking {
+        viewModel.handleEvent(MainViewEvent.Refresh)
+        assertEquals(MainViewAction.Refresh, awaitAction(viewModel, MainViewAction.Refresh::class))
+
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        viewModel.handleEvent(MainViewEvent.Refresh)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+    }
+
+    @Test
+    fun startupInitializationOfInaccessibleAccountRequestsSelectionAndKeepsRegistration() = runBlocking {
+        tokenProvider.inaccessibleAccount = firstAccount
+        viewModel.handleEvent(MainViewEvent.OnResume)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+        assertTrue(preferences.isAccountSignInRequired)
+        assertEquals("4d2", preferences.account?.gfsId)
+
+        tokenProvider.inaccessibleAccount = null
+        tokenProvider.releaseFirst.countDown()
+        selectAccount(firstAccount)
+        withTimeout(10_000) {
+            while (preferences.isAccountSignInRequired) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertEquals("4d2", preferences.account?.gfsId)
+    }
+
     private fun selectAccount(name: String) {
         viewModel.handleEvent(
             MainViewEvent.SetAccount(
@@ -310,6 +397,33 @@ class AccountSelectionViewModelTest {
         }
     }
 
+    private suspend fun awaitAccountSelectionRequest(
+        mainViewModel: MainViewModel,
+        timeoutMillis: Long = 5_000
+    ): MainViewAction.ChooseAccount? = awaitAction(mainViewModel, MainViewAction.ChooseAccount::class, timeoutMillis)
+
+    private suspend fun <T : MainViewAction> awaitAction(
+        mainViewModel: MainViewModel,
+        type: KClass<T>,
+        timeoutMillis: Long = 5_000
+    ): T? = coroutineScope {
+        val request = async(Dispatchers.Unconfined) {
+            mainViewModel.viewActions.filterIsInstance(type).first()
+        }
+        withTimeoutOrNull(timeoutMillis) {
+            while (!request.isCompleted) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        if (request.isCompleted) {
+            request.await()
+        } else {
+            request.cancel()
+            null
+        }
+    }
+
     private suspend fun awaitFirstToken() {
         withTimeout(5_000) {
             while (!tokenProvider.firstRequested.await(0, TimeUnit.MILLISECONDS)) {
@@ -332,10 +446,16 @@ class AccountSelectionViewModelTest {
         val firstRequested = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
         val requestedAccounts = CopyOnWriteArrayList<String>()
+
+        @Volatile
+        var inaccessibleAccount: String? = null
         private var blocked = false
 
         override fun getAuthToken(account: Account): String {
             requestedAccounts.add(account.name)
+            if (account.name == inaccessibleAccount) {
+                throw AuthenticatorException("The requested account is not visible to com.anod.appwatcher")
+            }
             if (account.name == blockedAccount && !blocked) {
                 blocked = true
                 firstRequested.countDown()
@@ -345,5 +465,7 @@ class AccountSelectionViewModelTest {
         }
 
         override fun invalidateAuthToken(token: String) = Unit
+
+        override fun isAccessible(account: Account): Boolean = account.name != inaccessibleAccount
     }
 }

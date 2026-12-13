@@ -8,14 +8,14 @@ androidx-test = "1.7.0"
 appcompat = "1.8.0"
 benchmark = "1.5.0"
 coil = "3.6.3"
-compose-bom = "2026.09.00"
-# Material3 1.5.0-beta01 matches the BOM's compose-foundation 1.12.x; the latest stable Material3
-# (1.4.0) targets an older foundation minor line. Keep the compatibility pin until 1.5.0 is stable.
+compose-bom = "2026.12.00"
+# Material3 1.5.0 is the release the Compose BOM itself pairs with its compose-foundation 1.13.x.
+# Foundation 1.13 fixes a mouse-selection crash in multi-text SelectionContainers.
 # Older alphas were built against foundation 1.11.x and break every Material3 TextField at runtime.
-# Changing this pin requires re-checking the foundation pairing: pick a release built against the
-# same compose-foundation minor line the BOM resolves. :app enforces both halves of this via a
-# `strictly` constraint plus the verifyComposeMaterial3Alignment task.
-compose-material3 = "1.5.0-beta01"
+# Changing this pin requires re-checking the foundation pairing: pick the release the BOM manages or
+# one built against the same compose-foundation minor line the BOM resolves. :app enforces both
+# halves of this via a `strictly` constraint plus the verifyComposeMaterial3Alignment task.
+compose-material3 = "1.5.0"
 core-splashscreen = "1.2.0"
 core-ktx = "1.19.1"
 emoji2 = "1.7.0"

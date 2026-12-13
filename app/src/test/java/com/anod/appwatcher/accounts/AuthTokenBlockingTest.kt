@@ -1,6 +1,7 @@
 package com.anod.appwatcher.accounts
 
 import android.accounts.Account
+import android.accounts.AuthenticatorException
 import android.accounts.OperationCanceledException
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
@@ -36,6 +37,22 @@ class AuthTokenBlockingTest {
         assertFalse((result as CheckTokenResult.Success).invalidated)
         assertEquals(emptyList<String>(), provider.invalidatedTokens)
         assertEquals("cached-token", authToken.token)
+    }
+
+    @Test
+    fun failedVisibilityCheckKeepsOriginalAuthenticatorError() = runBlocking {
+        val failure = AuthenticatorException("bind failure")
+        val authToken = AuthTokenBlocking.create(object : AccountAuthTokenProvider {
+            override fun getAuthToken(account: Account): String = throw failure
+
+            override fun invalidateAuthToken(token: String) = Unit
+
+            override fun isAccessible(account: Account): Boolean = throw SecurityException("dead binder")
+        })
+
+        val error = (authToken.checkToken(account()) as CheckTokenResult.Error).error
+
+        assertEquals(failure, (error as CheckTokenError.Unknown).e)
     }
 
     @Test
@@ -213,6 +230,8 @@ class AuthTokenBlockingTest {
         override fun invalidateAuthToken(token: String) {
             invalidatedTokens.add(token)
         }
+
+        override fun isAccessible(account: Account) = true
     }
 
     private class BlockingReplacementTokenProvider(
@@ -244,5 +263,7 @@ class AuthTokenBlockingTest {
         }
 
         override fun invalidateAuthToken(token: String) = Unit
+
+        override fun isAccessible(account: Account) = true
     }
 }

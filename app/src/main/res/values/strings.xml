@@ -231,6 +231,7 @@
     <string name="schedule_status_skipped">Skipped</string>
     <string name="device_registration_required">Confirm your account to resume updates</string>
     <string name="device_registration_required_description">Open AppWatcher and confirm your Google account to register this device and resume update checks.</string>
+    <string name="account_sign_in_required_description">AppWatcher can no longer access your Google account. Open AppWatcher and select your account to resume update checks.</string>
     <string name="schedule_reason_schedule">Schedule</string>
     <string name="schedule_status_manual">Manual</string>
     <string name="schedule_chip_checked">%d synced</string>
@@ -245,6 +246,7 @@
     <string name="number_selected">%d selected</string>
     <string name="back">back</string>
     <string name="no_gdrive_account">No Google Drive account, sign in again</string>
+    <string name="google_drive_storage_full">Google Drive storage is full. Free up space to resume backups.</string>
     <string name="translate">Translate</string>
     <string name="notifications_not_enabled">Notifications are not enabled, allow to enable automatic check</string>
     <string name="system">System</string>

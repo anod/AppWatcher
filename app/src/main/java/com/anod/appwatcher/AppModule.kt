@@ -14,6 +14,7 @@ import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.diagnostics.DiagnosticRecorder
@@ -73,6 +74,7 @@ fun createAppModule(): Module = module {
     }
     singleOf(::Preferences)
     singleOf(::UploadServiceContentObserver)
+    singleOf(::DriveSyncProblems)
     // Bounds a whole call so a stalled connection cannot keep a background sync waiting indefinitely.
     single { OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build() }
     singleOf(::RealAppIconLoader) {
@@ -114,6 +116,7 @@ fun createAppModule(): Module = module {
             playSessionCoordinator = get(),
             uploadDateParserCache = get(),
             deviceRegistrationNotification = get(),
+            driveSyncProblems = get(),
             koin = getKoin(),
             timeouts = UpdateCheck.SyncTimeouts(syncMillis = 6 * DateUtils.MINUTE_IN_MILLIS)
         )

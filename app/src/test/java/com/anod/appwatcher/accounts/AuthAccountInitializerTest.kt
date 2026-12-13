@@ -131,6 +131,8 @@ class AuthAccountInitializerTest {
             }
 
             override fun invalidateAuthToken(token: String) = Unit
+
+            override fun isAccessible(account: Account) = true
         }
         val dfeApi = FakeDfeApi()
         val initializer = AuthAccountInitializer(
@@ -329,5 +331,7 @@ class AuthAccountInitializerTest {
         override fun invalidateAuthToken(token: String) {
             invalidatedTokens.add(token)
         }
+
+        override fun isAccessible(account: Account) = true
     }
 }

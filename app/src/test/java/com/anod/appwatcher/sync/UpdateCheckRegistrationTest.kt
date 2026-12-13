@@ -1,6 +1,7 @@
 package com.anod.appwatcher.sync
 
 import android.accounts.Account
+import android.accounts.AuthenticatorException
 import android.app.Application
 import android.app.Notification
 import android.content.Context
@@ -19,6 +20,7 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
@@ -51,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -83,6 +86,8 @@ class UpdateCheckRegistrationTest {
     private var previousListener: AppLog.Listener? = null
     private var tokenRequested = CountDownLatch(1)
     private var tokenRelease: CountDownLatch? = null
+    private var tokenFailure: Exception? = null
+    private var accountAccessible = true
 
     @Before
     fun setUp() {
@@ -115,11 +120,13 @@ class UpdateCheckRegistrationTest {
         val tokenProvider = object : AccountAuthTokenProvider {
             override fun getAuthToken(account: Account): String {
                 tokenRequested.countDown()
+                tokenFailure?.let { throw it }
                 // Blocks like a lost AccountManager callback until interrupted.
                 tokenRelease?.await()
                 return "token"
             }
             override fun invalidateAuthToken(token: String) = Unit
+            override fun isAccessible(account: Account): Boolean = accountAccessible
         }
         initializer = AuthAccountInitializer(
             preferences,
@@ -160,6 +167,7 @@ class UpdateCheckRegistrationTest {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            DriveSyncProblems(ApplicationContext(context), notificationManager, preferences),
             koin.koin,
             timeouts
         )
@@ -403,6 +411,61 @@ class UpdateCheckRegistrationTest {
             assertTrue(diagnostic.message!!.contains("failureKind=expected-transient"))
             assertTrue(notifications.isEmpty())
         }
+    }
+
+    @Test
+    fun inaccessibleAccountStopsSyncWithoutReportsUntilSelectedAgain() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        tokenFailure = AuthenticatorException("The requested account is not visible to com.anod.appwatcher")
+        accountAccessible = false
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY) { null })
+        assertTrue(preferences.isAccountSignInRequired)
+        tokenRequested = CountDownLatch(1)
+        assertEquals(-1, updateCheck.perform(Data.EMPTY) { null })
+
+        assertEquals("Skipped sync must not request a token", 1L, tokenRequested.count)
+        val schedules = database.schedules().load().first()
+        assertEquals(2, schedules.size)
+        assertTrue(schedules.all { it.result == Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED && it.result() is Skipped })
+        assertTrue("Inaccessible account must not be reported: $reportedErrors", reportedErrors.isEmpty())
+        assertTrue(notifications.isEmpty())
+        assertEquals("Device registration must survive re-selection", "existing-id", preferences.account?.gfsId)
+
+        tokenFailure = null
+        accountAccessible = true
+        initializer.initialize(Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE), userInitiated = true)
+
+        assertFalse(preferences.isAccountSignInRequired)
+        assertEquals(0, updateCheck.perform(Data.EMPTY) { null })
+        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().first().result)
+    }
+
+    @Test
+    fun manualSyncResumesOnceAccountIsAccessibleAgain() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        val manual = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY) { null })
+        assertEquals("Scheduled sync must not request a token", 1L, tokenRequested.count)
+
+        assertEquals(0, updateCheck.perform(manual) { null })
+        assertFalse(preferences.isAccountSignInRequired)
+        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().first().result)
+        assertTrue(reportedErrors.isEmpty())
+    }
+
+    @Test
+    fun authenticatorFailureForVisibleAccountStaysReported() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        tokenFailure = AuthenticatorException("bind failure")
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY) { null })
+
+        assertEquals(Schedule.STATUS_FAILED, database.schedules().load().first().single().result)
+        assertFalse(preferences.isAccountSignInRequired)
+        assertTrue(reportedErrors.single() is SyncFailureException)
     }
 
     @Test

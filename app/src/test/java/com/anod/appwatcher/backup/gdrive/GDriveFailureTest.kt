@@ -17,6 +17,7 @@ import com.anod.appwatcher.database.entities.Price
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.sync.SyncNotification
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
@@ -25,6 +26,7 @@ import com.google.api.client.http.HttpRequest
 import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.client.http.javanet.ConnectionFactory
 import com.google.api.client.http.javanet.NetHttpTransport
+import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.json.JsonWriter
 import info.anodsplace.notification.NotificationManager
@@ -179,19 +181,53 @@ class GDriveFailureTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefs = Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet()))
         prefs.lastDriveSyncTime = 123L
+        val notifiedIds = mutableListOf<Int>()
+        val cancelledIds = mutableListOf<Int>()
+        val reportedErrors = mutableListOf<Throwable>()
+        val previousListener = AppLog.instance.listener
+        AppLog.instance.listener = object : AppLog.Listener {
+            override fun onLogException(tr: Throwable) {
+                reportedErrors.add(tr)
+            }
+        }
         startKoin {
             modules(module {
                 single { prefs }
+                single<NotificationManager> {
+                    object : NotificationManager {
+                        override val areNotificationsEnabled = true
+
+                        override fun notify(notificationId: Int, notification: android.app.Notification) {
+                            notifiedIds.add(notificationId)
+                        }
+
+                        override fun cancel(notificationId: Int) {
+                            cancelledIds.add(notificationId)
+                        }
+                    }
+                }
+                single { DriveSyncProblems(ApplicationContext(context), get(), get()) }
                 factory { upload() }
             })
         }
         try {
-            val result = TestListenableWorkerBuilder<UploadService>(context).build().doWork()
+            repeat(2) {
+                val result = TestListenableWorkerBuilder<UploadService>(context).build().doWork()
 
-            assertEquals("Failed backup reported worker success", ListenableWorker.Result.failure(), result)
+                assertEquals("Failed backup reported worker success", ListenableWorker.Result.failure(), result)
+            }
             assertEquals("Failed backup advanced last-success time", 123L, prefs.lastDriveSyncTime)
             assertDeletionRecords()
+            assertEquals("Full Drive must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), notifiedIds)
+            assertTrue("Full Drive must not be reported: $reportedErrors", reportedErrors.isEmpty())
+            assertTrue(cancelledIds.isEmpty())
+
+            BackupTransportShadow.quotaExceeded = false
+            assertEquals(ListenableWorker.Result.success(), TestListenableWorkerBuilder<UploadService>(context).build().doWork())
+            assertEquals(null, prefs.driveSyncProblem)
+            assertEquals("Recovered backup must dismiss the notification", listOf(SyncNotification.GMS_NOTIFICATION_ID), cancelledIds)
         } finally {
+            AppLog.instance.listener = previousListener
             stopKoin()
             scope.cancel()
         }
@@ -388,6 +424,7 @@ class GDriveFailureTest {
         if (sync) assertEquals(null, (error as GDriveSync.SyncError).error)
         assertTrue("Drive quota failure must propagate, not return success", cause is GoogleJsonResponseException)
         assertEquals("storageQuotaExceeded", (cause as GoogleJsonResponseException).details.errors.single().reason)
+        assertEquals(DriveSyncProblem.StorageQuotaExceeded, DriveSyncProblem.from(error!!))
         assertNoStagingFiles()
     }
 
