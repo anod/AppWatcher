@@ -219,8 +219,6 @@ class AuthTokenBlocking private constructor(private val tokenProvider: AccountAu
     // runInterruptible lets cancellation (WorkManager stop, sync timeout) interrupt a blocked AccountManager wait.
     private suspend fun <T> interruptibleAccountCall(block: () -> T): T = try {
         runInterruptible(Dispatchers.IO, block)
-    } catch (e: CancellationException) {
-        throw e
     } catch (e: Exception) {
         // AccountManager reports an interrupted wait as OperationCanceledException; surface it as cancellation.
         currentCoroutineContext().ensureActive()

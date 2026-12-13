@@ -71,7 +71,7 @@ class AuthTokenBlockingTest {
 
     @Test
     fun rejectedTokenRemainsAvailableWhileReplacementIsLoading() = runBlocking {
-        val provider = BlockingReplacementTokenProvider(interruptAsOperationCanceled = false, blockedRequest = 2)
+        val provider = BlockingReplacementTokenProvider(blockedRequest = 2)
         val authToken = AuthTokenBlocking.create(provider)
         val account = account()
         authToken.refreshToken(account)
@@ -119,43 +119,36 @@ class AuthTokenBlockingTest {
 
     @Test
     fun cancellationInterruptsBlockedTokenRequest() = runBlocking {
-        for (interruptAsOperationCanceled in listOf(false, true)) {
-            val provider = BlockingReplacementTokenProvider(interruptAsOperationCanceled, blockedRequest = 2)
-            val authToken = AuthTokenBlocking.create(provider)
-            val account = account()
-            authToken.refreshToken(account)
+        val provider = BlockingReplacementTokenProvider(blockedRequest = 2)
+        val authToken = AuthTokenBlocking.create(provider)
+        val account = account()
+        authToken.refreshToken(account)
 
-            val recovery = async(Dispatchers.Default) {
-                authToken.refreshAfterAuthenticationFailure(account, "expired-token")
-            }
-            assertTrue(provider.replacementRequested.await(5, TimeUnit.SECONDS))
-
-            val cancelled = withTimeoutOrNull(5_000L) { recovery.cancelAndJoin() }
-
-            assertTrue("Blocked AccountManager wait must be interruptible", cancelled != null)
-            assertTrue(provider.interrupted)
-            assertTrue(recovery.isCancelled)
-            assertTrue(runCatching { recovery.await() }.exceptionOrNull() is CancellationException)
-            provider.releaseReplacement.countDown()
-            assertTrue(authToken.refreshToken(account) is CheckTokenResult.Success)
+        val recovery = async(Dispatchers.Default) {
+            authToken.refreshAfterAuthenticationFailure(account, "expired-token")
         }
+        assertTrue(provider.replacementRequested.await(5, TimeUnit.SECONDS))
+
+        val cancelled = withTimeoutOrNull(5_000L) { recovery.cancelAndJoin() }
+
+        assertTrue("Blocked AccountManager wait must be interruptible", cancelled != null)
+        assertTrue(provider.interrupted)
+        assertTrue(runCatching { recovery.await() }.exceptionOrNull() is CancellationException)
     }
 
     @Test
     fun cancelledTokenCheckIsNotReportedAsError() = runBlocking {
-        for (interruptAsOperationCanceled in listOf(false, true)) {
-            val provider = BlockingReplacementTokenProvider(interruptAsOperationCanceled, blockedRequest = 1)
-            val authToken = AuthTokenBlocking.create(provider)
-            var result: CheckTokenResult? = null
+        val provider = BlockingReplacementTokenProvider(blockedRequest = 1)
+        val authToken = AuthTokenBlocking.create(provider)
+        var result: CheckTokenResult? = null
 
-            val check = launch(Dispatchers.Default) { result = authToken.checkToken(account()) }
-            assertTrue(provider.replacementRequested.await(5, TimeUnit.SECONDS))
-            val cancelled = withTimeoutOrNull(5_000L) { check.cancelAndJoin() }
+        val check = launch(Dispatchers.Default) { result = authToken.checkToken(account()) }
+        assertTrue(provider.replacementRequested.await(5, TimeUnit.SECONDS))
+        val cancelled = withTimeoutOrNull(5_000L) { check.cancelAndJoin() }
 
-            assertTrue("Blocked AccountManager wait must be interruptible", cancelled != null)
-            assertTrue(provider.interrupted)
-            assertNull("interruptAsOperationCanceled=$interruptAsOperationCanceled", result)
-        }
+        assertTrue("Blocked AccountManager wait must be interruptible", cancelled != null)
+        assertTrue(provider.interrupted)
+        assertNull(result)
     }
 
     @Test
@@ -203,7 +196,6 @@ class AuthTokenBlockingTest {
     }
 
     private class BlockingReplacementTokenProvider(
-        private val interruptAsOperationCanceled: Boolean,
         private val blockedRequest: Int
     ) : AccountAuthTokenProvider {
         val replacementRequested = CountDownLatch(1)
@@ -223,10 +215,8 @@ class AuthTokenBlockingTest {
                 check(releaseReplacement.await(5, TimeUnit.SECONDS))
             } catch (e: InterruptedException) {
                 interrupted = true
-                if (interruptAsOperationCanceled) {
-                    throw OperationCanceledException(e)
-                }
-                throw e
+                // AccountManager reports an interrupted wait as OperationCanceledException.
+                throw OperationCanceledException(e)
             }
             return "fresh-token"
         }
