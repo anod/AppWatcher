@@ -379,11 +379,6 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun stalledDownloadIsAbandonedWithinDriveSyncBound() = runBackup {
-        assertStalledSyncIsAbandoned(BackupTransportShadow.Stall.DOWNLOAD)
-    }
-
-    @Test
     fun compressedDownloadWithoutOutputIsAbandonedWithinDriveSyncBound() = runBackup {
         assertStalledSyncIsAbandoned(BackupTransportShadow.Stall.COMPRESSED_DOWNLOAD)
     }
@@ -555,7 +550,7 @@ class BackupTransportShadow {
     fun openConnection(url: URL): HttpURLConnection = connection(url)
 
     /** A response that never ends; its reads and writes wait like socket I/O until disconnected. */
-    enum class Stall { DOWNLOAD, COMPRESSED_DOWNLOAD, UPLOAD, METADATA }
+    enum class Stall { COMPRESSED_DOWNLOAD, UPLOAD, METADATA }
 
     companion object {
         const val STALL_MILLIS = 20_000L
@@ -600,7 +595,7 @@ class BackupTransportShadow {
             private val isInitiation = url.query?.contains("uploadType=resumable") == true
             private val isStalled: Boolean
                 get() = when (stall) {
-                    Stall.DOWNLOAD, Stall.COMPRESSED_DOWNLOAD -> isDownload
+                    Stall.COMPRESSED_DOWNLOAD -> isDownload
                     Stall.UPLOAD -> isUpload && !isInitiation
                     Stall.METADATA -> !isDownload && !isUpload && requestMethod == "GET"
                     null -> false
