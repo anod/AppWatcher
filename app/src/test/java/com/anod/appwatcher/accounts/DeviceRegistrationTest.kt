@@ -1,6 +1,7 @@
 package com.anod.appwatcher.accounts
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
@@ -145,7 +146,7 @@ class DeviceRegistrationTest {
             beforeCheckIn = { delay(50) }
         }
         val registration = DeviceRegistration(preferences, dfeApi, sdkInt = 35)
-        val playSessionCoordinator = PlaySessionCoordinator()
+        val playSessionCoordinator = PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime)
         val account = account()
 
         val results = coroutineScope {

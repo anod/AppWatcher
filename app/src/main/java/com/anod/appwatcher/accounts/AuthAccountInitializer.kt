@@ -2,7 +2,6 @@ package com.anod.appwatcher.accounts
 
 import android.accounts.Account
 import android.os.Build
-import android.os.SystemClock
 import com.anod.appwatcher.preferences.Preferences
 import finsky.api.DfeApi
 import info.anodsplace.applog.AppLog
@@ -18,7 +17,7 @@ class AuthTokenUnavailableException : IllegalStateException("Unable to retrieve 
 class AccountSessionBusyException : IllegalStateException("A Play Store synchronization is in progress")
 
 class PlaySessionCoordinator(
-    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime
+    private val elapsedRealtime: () -> Long
 ) {
     private class Holder(
         val owner: String,

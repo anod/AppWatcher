@@ -5,6 +5,7 @@ import android.app.Application
 import android.app.Notification
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
@@ -98,7 +99,7 @@ class UpdateCheckRegistrationTest {
         database = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        val coordinator = PlaySessionCoordinator()
+        val coordinator = PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime)
         val tokenProvider = object : AccountAuthTokenProvider {
             override fun getAuthToken(account: Account) = "token"
             override fun invalidateAuthToken(token: String) = Unit

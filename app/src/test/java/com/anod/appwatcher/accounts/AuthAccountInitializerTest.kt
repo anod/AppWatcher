@@ -3,6 +3,7 @@ package com.anod.appwatcher.accounts
 import android.accounts.Account
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
@@ -72,7 +73,7 @@ class AuthAccountInitializerTest {
             preferences,
             AuthTokenBlocking.create(tokenProvider),
             dfeApi,
-            PlaySessionCoordinator(),
+            PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime),
             deviceRegistrationNotification
         )
 
@@ -102,7 +103,7 @@ class AuthAccountInitializerTest {
             preferences,
             authToken,
             AuthRecoveringDfeApi(dfeApi, authToken, preferences),
-            PlaySessionCoordinator(),
+            PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime),
             deviceRegistrationNotification
         )
 
@@ -138,7 +139,7 @@ class AuthAccountInitializerTest {
             preferences,
             AuthTokenBlocking.create(tokenProvider),
             dfeApi,
-            PlaySessionCoordinator(),
+            PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime),
             deviceRegistrationNotification
         )
         val account = Account("new@example.com", AuthTokenBlocking.ACCOUNT_TYPE)
@@ -161,7 +162,7 @@ class AuthAccountInitializerTest {
     @Test
     fun interactiveAccountSwitchFailsFastWhileSyncSessionIsActive() = runBlocking {
         val dfeApi = FakeDfeApi()
-        val playSessionCoordinator = PlaySessionCoordinator()
+        val playSessionCoordinator = PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime)
         val initializer = AuthAccountInitializer(
             preferences,
             AuthTokenBlocking.create(RecordingTokenProvider("token-a", "token-b")),
@@ -239,7 +240,7 @@ class AuthAccountInitializerTest {
 
     @Test
     fun accountSwitchesReuseDeviceIdentityAcrossInitializers() = runBlocking {
-        val playSessionCoordinator = PlaySessionCoordinator()
+        val playSessionCoordinator = PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime)
         val accountBApi = FakeDfeApi()
         val accountBInitializer = AuthAccountInitializer(
             preferences,
@@ -283,7 +284,7 @@ class AuthAccountInitializerTest {
             preferences,
             AuthTokenBlocking.create(tokenProvider),
             dfeApi,
-            PlaySessionCoordinator(),
+            PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime),
             deviceRegistrationNotification
         )
 
@@ -318,7 +319,7 @@ class AuthAccountInitializerTest {
             preferences,
             AuthTokenBlocking.create(tokenProvider),
             dfeApi,
-            PlaySessionCoordinator(),
+            PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime),
             deviceRegistrationNotification
         )
         val accountA = Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE)

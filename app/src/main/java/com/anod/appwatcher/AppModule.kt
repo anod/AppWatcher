@@ -3,6 +3,7 @@ package com.anod.appwatcher
 import android.app.Application
 import android.content.Context
 import android.content.pm.ShortcutManager
+import android.os.SystemClock
 import android.telephony.TelephonyManager
 import android.util.LruCache
 import androidx.core.content.ContextCompat.getSystemService
@@ -55,7 +56,7 @@ fun createAppModule(): Module = module {
         )
     }
     factory { get<Application>().packageManager }
-    single { PlaySessionCoordinator() }
+    single { PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime) }
     single { DiagnosticAllowlist.parse(BuildConfig.DIAGNOSTIC_ACCOUNT_HASHES) }
     single {
         WorkInfoSource { name ->

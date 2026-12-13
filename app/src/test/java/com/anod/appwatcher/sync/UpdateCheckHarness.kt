@@ -2,6 +2,7 @@ package com.anod.appwatcher.sync
 
 import android.accounts.Account
 import android.content.Context
+import android.os.SystemClock
 import androidx.room.Room
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AuthAccount
@@ -48,7 +49,7 @@ internal class UpdateCheckHarness(val context: Context) {
         preferences.isDriveSyncEnabled = false
         preferences.lastUpdateTime = -1L
         val deviceRegistrationNotification = DeviceRegistrationNotification(ApplicationContext(context), notifications)
-        val coordinator = PlaySessionCoordinator()
+        val coordinator = PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime)
         val tokenProvider = object : AccountAuthTokenProvider {
             override fun getAuthToken(account: Account) = "token"
             override fun invalidateAuthToken(token: String) = Unit

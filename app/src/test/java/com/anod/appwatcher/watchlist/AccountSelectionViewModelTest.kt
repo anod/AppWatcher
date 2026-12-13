@@ -4,6 +4,7 @@ import android.accounts.Account
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -95,7 +96,7 @@ class AccountSelectionViewModelTest {
             preferences,
             authToken,
             dfeApi,
-            PlaySessionCoordinator(),
+            PlaySessionCoordinator(elapsedRealtime = SystemClock::elapsedRealtime),
             DeviceRegistrationNotification(ApplicationContext(context), NotificationManager.NoOp())
         )
         startKoin {
