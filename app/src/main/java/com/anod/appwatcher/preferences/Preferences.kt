@@ -1,5 +1,6 @@
 package com.anod.appwatcher.preferences
 
+import android.accounts.Account
 import android.annotation.SuppressLint
 import android.app.UiModeManager
 import android.content.Context
@@ -108,6 +109,32 @@ class Preferences(
     val deviceConfigRevision: Int
         get() = devicePreferences.getInt(DEVICE_CONFIG_REVISION, 0)
 
+    /** The saved account lost access to the app; scheduled sync stays paused until a token refresh for it succeeds. */
+    val isAccountSignInRequired: Boolean
+        get() = accountSnapshot?.name?.let { it == inaccessibleAccountName } == true
+
+    private val inaccessibleAccountName: String?
+        get() = devicePreferences.getString(INACCESSIBLE_ACCOUNT_NAME, null)
+
+    /**
+     * Records that [account] lost access, or clears that once it regains access. The record only pauses sync
+     * while it names the saved account, so a late result for a replaced account cannot pause the new one.
+     */
+    suspend fun saveAccountSignInRequired(account: Account, required: Boolean): Boolean {
+        if (required == (inaccessibleAccountName == account.name)) {
+            return true
+        }
+        return withContext(Dispatchers.IO) {
+            devicePreferences.edit().apply {
+                if (required) {
+                    putString(INACCESSIBLE_ACCOUNT_NAME, account.name)
+                } else {
+                    remove(INACCESSIBLE_ACCOUNT_NAME)
+                }
+            }.commit()
+        }
+    }
+
     val isDeviceRegistrationRequired: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
             accountSnapshot?.gfsId.isNullOrEmpty()
@@ -144,6 +171,10 @@ class Preferences(
         deviceRegistrationAuthorized: Boolean?,
         deviceConfigRevision: Int?
     ): SharedPreferences.Editor = devicePreferences.edit().apply {
+        if (account?.name != accountSnapshot?.name || account?.type != accountSnapshot?.type) {
+            // Lost access belongs to the previous account.
+            remove(INACCESSIBLE_ACCOUNT_NAME)
+        }
         if (account == null) {
             remove(ACCOUNT_NAME)
             remove(ACCOUNT_TYPE)
@@ -326,6 +357,7 @@ class Preferences(
         private const val DEVICE_REGISTRATION_PENDING = "device_registration_pending"
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
+        private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"
         private const val SORT_INDEX = "sort_index"

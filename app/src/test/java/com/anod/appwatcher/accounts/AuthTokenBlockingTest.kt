@@ -2,20 +2,27 @@ package com.anod.appwatcher.accounts
 
 import android.accounts.Account
 import android.accounts.AccountManagerFuture
+import android.accounts.AuthenticatorException
 import android.accounts.OperationCanceledException
 import android.os.Bundle
+import androidx.test.core.app.ApplicationProvider
+import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.preferences.Preferences
+import info.anodsplace.notification.NotificationManager
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,11 +33,84 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class AuthTokenBlockingTest {
+    private val preferences = Preferences(
+        context = ApplicationProvider.getApplicationContext(),
+        notificationManager = NotificationManager.NoOp(),
+        appScope = CoroutineScope(Dispatchers.Unconfined),
+        diagnosticAllowlist = DiagnosticAllowlist(emptySet())
+    )
+
+    @After
+    fun tearDown() {
+        preferences.account = null
+    }
+
+    @Test
+    fun inaccessibleSavedAccountRequiresSignInUntilDirectRefreshSucceeds() = runBlocking {
+        preferences.account = authAccount()
+        val provider = AccessTogglingTokenProvider()
+        val authToken = AuthTokenBlocking.create(provider, preferences)
+        provider.accessible = false
+
+        val otherAccount = authToken.checkToken(account("other@example.com"))
+        assertTrue((otherAccount as CheckTokenResult.Error).error is CheckTokenError.NoAccount)
+        assertFalse("Another account must not pause the saved account", preferences.isAccountSignInRequired)
+
+        val savedAccount = authToken.checkToken(account())
+        assertTrue((savedAccount as CheckTokenResult.Error).error is CheckTokenError.NoAccount)
+        assertTrue(preferences.isAccountSignInRequired)
+
+        provider.accessible = true
+        assertTrue(authToken.checkToken(account()) is CheckTokenResult.Success)
+
+        assertFalse("A direct refresh must resume scheduled sync", preferences.isAccountSignInRequired)
+    }
+
+    @Test
+    fun lostAccessOfReplacedAccountDoesNotPauseNewAccount() = runBlocking {
+        preferences.account = authAccount()
+        val replacement = authAccount().copy(name = "b@example.com")
+        val authToken = AuthTokenBlocking.create(object : AccountAuthTokenProvider {
+            override fun getAuthToken(account: Account): String {
+                // Account selection saves another account while this request is in flight.
+                preferences.account = replacement
+                throw AuthenticatorException("The requested account is not visible")
+            }
+
+            override fun invalidateAuthToken(token: String) = Unit
+
+            override fun isAccessible(account: Account) = false
+        }, preferences)
+
+        val result = authToken.checkToken(account())
+
+        assertTrue((result as CheckTokenResult.Error).error is CheckTokenError.NoAccount)
+        assertEquals(replacement, preferences.account)
+        assertFalse("The replaced account's lost access must not pause the new account", preferences.isAccountSignInRequired)
+    }
+
+    @Test
+    fun failedVisibilityCheckKeepsOriginalAuthenticatorError() = runBlocking {
+        preferences.account = authAccount()
+        val failure = AuthenticatorException("bind failure")
+        val authToken = AuthTokenBlocking.create(object : AccountAuthTokenProvider {
+            override fun getAuthToken(account: Account): String = throw failure
+
+            override fun invalidateAuthToken(token: String) = Unit
+
+            override fun isAccessible(account: Account): Boolean = throw SecurityException("dead binder")
+        }, preferences)
+
+        val error = (authToken.checkToken(account()) as CheckTokenResult.Error).error
+
+        assertEquals(failure, (error as CheckTokenError.Unknown).e)
+        assertFalse(preferences.isAccountSignInRequired)
+    }
 
     @Test
     fun routineRefreshDoesNotInvalidateToken() = runBlocking {
         val provider = RecordingTokenProvider("cached-token")
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
 
         val result = authToken.refreshToken(account())
 
@@ -43,7 +123,7 @@ class AuthTokenBlockingTest {
     @Test
     fun explicitAuthenticationRecoveryInvalidatesTokenOnce() = runBlocking {
         val provider = RecordingTokenProvider("expired-token", "fresh-token")
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
 
         val result = authToken.invalidateAndRefreshToken(account())
 
@@ -56,7 +136,7 @@ class AuthTokenBlockingTest {
     @Test
     fun concurrentRecoveryDoesNotInvalidateReplacementToken() = runBlocking {
         val provider = RecordingTokenProvider("expired-token", "fresh-token")
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
         val account = account()
         authToken.refreshToken(account)
 
@@ -72,7 +152,7 @@ class AuthTokenBlockingTest {
     @Test
     fun rejectedTokenRemainsAvailableWhileReplacementIsLoading() = runBlocking {
         val provider = BlockingReplacementTokenProvider(blockedRequest = 2)
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
         val account = account()
         authToken.refreshToken(account)
 
@@ -93,7 +173,7 @@ class AuthTokenBlockingTest {
     @Test
     fun freshTokenIsNotReusedForAnotherAccount() = runBlocking {
         val provider = RecordingTokenProvider("first-token", "second-token")
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
 
         authToken.refreshToken(account("first@example.com"))
         authToken.checkToken(account("second@example.com"))
@@ -120,7 +200,7 @@ class AuthTokenBlockingTest {
     @Test
     fun cancellationInterruptsBlockedTokenRequest() = runBlocking {
         val provider = BlockingReplacementTokenProvider(blockedRequest = 2)
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
         val account = account()
         authToken.refreshToken(account)
 
@@ -139,7 +219,7 @@ class AuthTokenBlockingTest {
     @Test
     fun cancelledTokenCheckIsNotReportedAsError() = runBlocking {
         val provider = BlockingReplacementTokenProvider(blockedRequest = 1)
-        val authToken = AuthTokenBlocking.create(provider)
+        val authToken = AuthTokenBlocking.create(provider, preferences)
         var result: CheckTokenResult? = null
 
         val check = launch(Dispatchers.Default) { result = authToken.checkToken(account()) }
@@ -193,6 +273,20 @@ class AuthTokenBlockingTest {
         override fun invalidateAuthToken(token: String) {
             invalidatedTokens.add(token)
         }
+
+        override fun isAccessible(account: Account) = true
+    }
+
+    private class AccessTogglingTokenProvider : AccountAuthTokenProvider {
+        @Volatile
+        var accessible = true
+
+        override fun getAuthToken(account: Account): String =
+            if (accessible) "token" else throw AuthenticatorException("The requested account is not visible")
+
+        override fun invalidateAuthToken(token: String) = Unit
+
+        override fun isAccessible(account: Account) = accessible
     }
 
     private class BlockingReplacementTokenProvider(
@@ -222,6 +316,8 @@ class AuthTokenBlockingTest {
         }
 
         override fun invalidateAuthToken(token: String) = Unit
+
+        override fun isAccessible(account: Account) = true
     }
 
     private class PendingAccountManagerFuture : AccountManagerFuture<Bundle> {

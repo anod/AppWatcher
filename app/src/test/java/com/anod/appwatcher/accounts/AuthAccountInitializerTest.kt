@@ -69,7 +69,7 @@ class AuthAccountInitializerTest {
         val tokenProvider = RecordingTokenProvider("cached-token")
         val initializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(tokenProvider),
+            AuthTokenBlocking.create(tokenProvider, preferences),
             dfeApi,
             PlaySessionCoordinator(),
             deviceRegistrationNotification
@@ -96,7 +96,7 @@ class AuthAccountInitializerTest {
             uploadFailures.add(finsky.api.DfeServerError("Unauthorized", statusCode = 401, cause = null))
         }
         val tokenProvider = RecordingTokenProvider("cached-token", "fresh-token")
-        val authToken = AuthTokenBlocking.create(tokenProvider)
+        val authToken = AuthTokenBlocking.create(tokenProvider, preferences)
         val initializer = AuthAccountInitializer(
             preferences,
             authToken,
@@ -131,11 +131,13 @@ class AuthAccountInitializerTest {
             }
 
             override fun invalidateAuthToken(token: String) = Unit
+
+            override fun isAccessible(account: Account) = true
         }
         val dfeApi = FakeDfeApi()
         val initializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(tokenProvider),
+            AuthTokenBlocking.create(tokenProvider, preferences),
             dfeApi,
             PlaySessionCoordinator(),
             deviceRegistrationNotification
@@ -163,7 +165,7 @@ class AuthAccountInitializerTest {
         val playSessionCoordinator = PlaySessionCoordinator()
         val initializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(RecordingTokenProvider("token-a", "token-b")),
+            AuthTokenBlocking.create(RecordingTokenProvider("token-a", "token-b"), preferences),
             dfeApi,
             playSessionCoordinator,
             deviceRegistrationNotification
@@ -205,7 +207,7 @@ class AuthAccountInitializerTest {
         val accountBApi = FakeDfeApi()
         val accountBInitializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(RecordingTokenProvider("token-b")),
+            AuthTokenBlocking.create(RecordingTokenProvider("token-b"), preferences),
             accountBApi,
             playSessionCoordinator,
             deviceRegistrationNotification
@@ -222,7 +224,7 @@ class AuthAccountInitializerTest {
         val accountAApi = FakeDfeApi()
         val recreatedInitializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(RecordingTokenProvider("token-a")),
+            AuthTokenBlocking.create(RecordingTokenProvider("token-a"), preferences),
             accountAApi,
             playSessionCoordinator,
             deviceRegistrationNotification
@@ -243,7 +245,7 @@ class AuthAccountInitializerTest {
         val tokenProvider = RecordingTokenProvider("token-b")
         val initializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(tokenProvider),
+            AuthTokenBlocking.create(tokenProvider, preferences),
             dfeApi,
             PlaySessionCoordinator(),
             deviceRegistrationNotification
@@ -278,7 +280,7 @@ class AuthAccountInitializerTest {
         val tokenProvider = RecordingTokenProvider("token-a", "token-b")
         val initializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(tokenProvider),
+            AuthTokenBlocking.create(tokenProvider, preferences),
             dfeApi,
             PlaySessionCoordinator(),
             deviceRegistrationNotification
@@ -329,5 +331,7 @@ class AuthAccountInitializerTest {
         override fun invalidateAuthToken(token: String) {
             invalidatedTokens.add(token)
         }
+
+        override fun isAccessible(account: Account) = true
     }
 }

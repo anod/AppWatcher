@@ -1,6 +1,7 @@
 package com.anod.appwatcher.sync
 
 import android.accounts.Account
+import android.accounts.AuthenticatorException
 import android.app.Application
 import android.app.Notification
 import android.content.Context
@@ -14,10 +15,12 @@ import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
+import com.anod.appwatcher.accounts.AuthRecoveringDfeApi
 import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -62,14 +66,19 @@ class UpdateCheckRegistrationTest {
     private val reportedErrors = mutableListOf<Throwable>()
     private val dfeApi = FakeDfeApi()
     private val koin = koinApplication {
-        modules(module { single<DfeApi> { dfeApi } })
+        // Mirrors the production wiring, which recovers rejected Play tokens through AuthTokenBlocking.
+        modules(module { single<DfeApi> { AuthRecoveringDfeApi(dfeApi, authToken, preferences) } })
     }
     private lateinit var preferences: Preferences
     private lateinit var database: AppsDatabase
     private lateinit var updateCheck: UpdateCheck
+    private lateinit var authToken: AuthTokenBlocking
     private lateinit var initializer: AuthAccountInitializer
     private lateinit var deviceRegistrationNotification: DeviceRegistrationNotification
     private var previousListener: AppLog.Listener? = null
+    private var tokenRequests = 0
+    private var tokenFailure: Exception? = null
+    private var accountAccessible = true
 
     @Before
     fun setUp() {
@@ -100,12 +109,18 @@ class UpdateCheckRegistrationTest {
             .build()
         val coordinator = PlaySessionCoordinator()
         val tokenProvider = object : AccountAuthTokenProvider {
-            override fun getAuthToken(account: Account) = "token"
+            override fun getAuthToken(account: Account): String {
+                tokenRequests++
+                tokenFailure?.let { throw it }
+                return "token"
+            }
             override fun invalidateAuthToken(token: String) = Unit
+            override fun isAccessible(account: Account): Boolean = accountAccessible
         }
+        authToken = AuthTokenBlocking.create(tokenProvider, preferences)
         initializer = AuthAccountInitializer(
             preferences,
-            AuthTokenBlocking.create(tokenProvider),
+            authToken,
             dfeApi,
             coordinator,
             deviceRegistrationNotification
@@ -294,6 +309,87 @@ class UpdateCheckRegistrationTest {
             assertTrue(diagnostic.message!!.contains("failureKind=expected-transient"))
             assertTrue(notifications.isEmpty())
         }
+    }
+
+    @Test
+    fun inaccessibleAccountStopsSyncWithoutReportsUntilSelectedAgain() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        tokenFailure = AuthenticatorException("The requested account is not visible to com.anod.appwatcher")
+        accountAccessible = false
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+        assertTrue(preferences.isAccountSignInRequired)
+        val tokenRequestsBefore = tokenRequests
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+
+        assertEquals("Skipped sync must not request a token", tokenRequestsBefore, tokenRequests)
+        val schedules = database.schedules().load().first()
+        assertEquals(2, schedules.size)
+        assertTrue(schedules.all { it.result == Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED && it.result() is Skipped })
+        assertTrue("Inaccessible account must not be reported: $reportedErrors", reportedErrors.isEmpty())
+        assertTrue(notifications.isEmpty())
+        assertEquals("Device registration must survive re-selection", "existing-id", preferences.account?.gfsId)
+
+        tokenFailure = null
+        accountAccessible = true
+        initializer.initialize(Account("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE), userInitiated = true)
+
+        assertFalse(preferences.isAccountSignInRequired)
+        assertEquals(0, updateCheck.perform(Data.EMPTY))
+        assertEquals(1, database.schedules().load().first().count { it.result == Schedule.STATUS_SUCCESS })
+    }
+
+    @Test
+    fun manualSyncResumesOnceAccountIsAccessibleAgain() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
+        val manual = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+        assertEquals("Scheduled sync must not request a token", 0, tokenRequests)
+
+        assertEquals(0, updateCheck.perform(manual))
+        assertFalse(preferences.isAccountSignInRequired)
+        assertEquals(1, database.schedules().load().first().count { it.result == Schedule.STATUS_SUCCESS })
+        assertTrue(reportedErrors.isEmpty())
+    }
+
+    @Test
+    fun authenticatorFailureForVisibleAccountStaysReported() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        tokenFailure = AuthenticatorException("bind failure")
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+
+        assertEquals(Schedule.STATUS_FAILED, database.schedules().load().first().single().result)
+        assertFalse(preferences.isAccountSignInRequired)
+        assertTrue(reportedErrors.single() is SyncFailureException)
+    }
+
+    @Test
+    fun lostAccessDuringPlayAuthenticationRecoveryPausesScheduledSync() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        AppListTable.Queries.insert(
+            App.fromLocalPackage(1, "com.example.app", 0, 1, "1", "App", null).copy(status = App.STATUS_NORMAL),
+            database
+        )
+        dfeApi.bulkDetailsResponse = { _, _ ->
+            // The account is removed while the sync runs, so Play rejects the token it was given.
+            tokenFailure = AuthenticatorException("The requested account is not visible to com.anod.appwatcher")
+            accountAccessible = false
+            throw DfeServerError("Unauthorized", 401, null)
+        }
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+
+        assertTrue(preferences.isAccountSignInRequired)
+        assertEquals(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED, database.schedules().load().first().single().result)
+        assertEquals(1, dfeApi.bulkDetailsCalls)
+        assertTrue("Lost access must not be reported as a sync failure: $reportedErrors", reportedErrors.isEmpty())
+
+        val tokenRequestsBefore = tokenRequests
+        assertEquals(-1, updateCheck.perform(Data.EMPTY))
+        assertEquals("Next scheduled sync must not request a token", tokenRequestsBefore, tokenRequests)
     }
 
     @Test
