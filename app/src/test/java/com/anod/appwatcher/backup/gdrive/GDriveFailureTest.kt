@@ -17,14 +17,19 @@ import com.anod.appwatcher.database.entities.Price
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.preferences.TestNotificationManager
+import com.anod.appwatcher.sync.SyncNotification
+import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
+import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAuthIOException
 import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.api.client.http.HttpRequest
 import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.client.http.javanet.ConnectionFactory
 import com.google.api.client.http.javanet.NetHttpTransport
+import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.json.JsonWriter
 import info.anodsplace.notification.NotificationManager
@@ -176,24 +181,44 @@ class GDriveFailureTest {
     fun failedWorkerDoesNotReportSuccessOrAdvanceLastSyncTime() = runBackup {
         insertDeletionRecords()
         BackupTransportShadow.quotaExceeded = true
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val prefs = Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet()))
-        prefs.lastDriveSyncTime = 123L
-        startKoin {
-            modules(module {
-                single { prefs }
-                factory { upload() }
-            })
-        }
-        try {
-            val result = TestListenableWorkerBuilder<UploadService>(context).build().doWork()
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = 123L
+            repeat(2) {
+                assertEquals("Failed backup reported worker success", ListenableWorker.Result.failure(), service.doWork())
+            }
 
-            assertEquals("Failed backup reported worker success", ListenableWorker.Result.failure(), result)
-            assertEquals("Failed backup advanced last-success time", 123L, prefs.lastDriveSyncTime)
+            assertEquals("Failed backup advanced last-success time", 123L, service.prefs.lastDriveSyncTime)
             assertDeletionRecords()
-        } finally {
-            stopKoin()
-            scope.cancel()
+            assertEquals("Full Drive must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifiedIds)
+            assertTrue("Full Drive must not be reported: ${service.reportedErrors}", service.reportedErrors.isEmpty())
+            assertTrue(service.notifications.cancelled.isEmpty())
+
+            BackupTransportShadow.quotaExceeded = false
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+            assertEquals(null, service.prefs.driveSyncProblem)
+            assertEquals("Recovered backup must dismiss the notification", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifications.cancelled)
+        }
+    }
+
+    @Test
+    fun removedDriveAccountWrappedByCredentialIsNotifiedOnce() = runBackup {
+        // GoogleAccountCredential wraps auth failures in GoogleAuthIOException, which only sets the cause and has no message.
+        val removedAccount = GoogleAuthIOException(GoogleAuthException("AccountNotPresent"))
+        assertEquals(null, removedAccount.message)
+        BackupTransportShadow.listFailure = removedAccount
+
+        val syncError = failure { sync().doSync() }
+        assertEquals(null, (syncError as GDriveSync.SyncError).error)
+        assertEquals(DriveSyncProblem.AccountNotPresent, DriveSyncProblem.from(syncError))
+
+        withUploadService { service ->
+            repeat(2) {
+                assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            }
+
+            assertEquals(DriveSyncProblem.AccountNotPresent.key, service.prefs.driveSyncProblem)
+            assertEquals("Removed account must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifiedIds)
+            assertTrue("Removed account must not be reported: ${service.reportedErrors}", service.reportedErrors.isEmpty())
         }
     }
 
@@ -388,6 +413,7 @@ class GDriveFailureTest {
         if (sync) assertEquals(null, (error as GDriveSync.SyncError).error)
         assertTrue("Drive quota failure must propagate, not return success", cause is GoogleJsonResponseException)
         assertEquals("storageQuotaExceeded", (cause as GoogleJsonResponseException).details.errors.single().reason)
+        assertEquals(DriveSyncProblem.StorageQuotaExceeded, DriveSyncProblem.from(error!!))
         assertNoStagingFiles()
     }
 
@@ -440,6 +466,41 @@ class GDriveFailureTest {
     private fun sync() = GDriveSync(account, ApplicationContext(context), db)
 
     private fun upload() = GDriveUpload(account, ApplicationContext(context), db)
+
+    /** Runs [block] with [UploadService] dependencies bound in Koin, recording notifications and errors reported to Crashlytics. */
+    private suspend fun withUploadService(block: suspend (UploadServiceRun) -> Unit) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val service = UploadServiceRun(Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet())))
+        val previousListener = AppLog.instance.listener
+        AppLog.instance.listener = object : AppLog.Listener {
+            override fun onLogException(tr: Throwable) {
+                service.reportedErrors.add(tr)
+            }
+        }
+        startKoin {
+            modules(module {
+                single { service.prefs }
+                single { DriveSyncProblems(ApplicationContext(context), service.notifications, service.prefs) }
+                factory { upload() }
+            })
+        }
+        try {
+            block(service)
+        } finally {
+            stopKoin()
+            AppLog.instance.listener = previousListener
+            scope.cancel()
+        }
+    }
+
+    private inner class UploadServiceRun(val prefs: Preferences) {
+        val notifications = TestNotificationManager()
+        val reportedErrors = mutableListOf<Throwable>()
+        val notifiedIds: List<Int>
+            get() = notifications.posted.map { it.first }
+
+        suspend fun doWork() = TestListenableWorkerBuilder<UploadService>(context).build().doWork()
+    }
 
     private fun assertNetworkFailure(expected: ConnectException, actual: Throwable) {
         assertTrue(actual is ConnectException)

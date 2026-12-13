@@ -20,6 +20,7 @@ import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.backup.DbBackupManager
 import com.anod.appwatcher.backup.DbJsonWriter
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblem
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.SchedulesTable
 import com.anod.appwatcher.database.entities.Schedule
@@ -417,6 +418,18 @@ class SettingsViewModelTest {
 
         assertFalse(preferences.isDriveSyncEnabled)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
+    }
+
+    @Test
+    fun togglingDriveSyncDismissesTheDriveProblemNotification() {
+        preferences.isDriveSyncEnabled = true
+        preferences.driveSyncProblem = DriveSyncProblem.StorageQuotaExceeded.key
+        start()
+
+        send(SettingsViewEvent.GDriveSyncToggle(false))
+
+        assertEquals(null, preferences.driveSyncProblem)
+        assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.cancelled)
     }
 
     @Test

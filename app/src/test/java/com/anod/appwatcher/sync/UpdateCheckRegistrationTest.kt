@@ -18,6 +18,7 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
@@ -121,6 +122,7 @@ class UpdateCheckRegistrationTest {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            DriveSyncProblems(ApplicationContext(context), notificationManager, preferences),
             koin.koin
         )
         previousListener = AppLog.instance.listener
