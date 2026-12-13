@@ -172,7 +172,7 @@ class AuthAccountInitializerTest {
         val finishAction = CompletableDeferred<Unit>()
 
         val session = async {
-            playSessionCoordinator.withSession {
+            playSessionCoordinator.withSession(owner = "test") {
                 actionStarted.complete(Unit)
                 finishAction.await()
             }
@@ -197,6 +197,26 @@ class AuthAccountInitializerTest {
         )
 
         assertEquals("b@example.com", preferences.account?.name)
+    }
+
+    @Test
+    fun sessionHolderDescribesOwnerAndStageUntilReleased() = runBlocking {
+        val playSessionCoordinator = PlaySessionCoordinator()
+        assertEquals("holder=none", playSessionCoordinator.describeHolder())
+
+        try {
+            playSessionCoordinator.withSession(owner = "scheduled-sync") {
+                playSessionCoordinator.updateStage("load-apps")
+                val holder = playSessionCoordinator.describeHolder()
+                assertTrue(holder, holder.startsWith("holder=scheduled-sync; heldMs="))
+                assertTrue(holder, holder.contains("; stage=load-apps; stageMs="))
+                throw IOException("sync failed")
+            }
+        } catch (_: IOException) {
+        }
+
+        assertEquals("holder=none", playSessionCoordinator.describeHolder())
+        playSessionCoordinator.withUserInitiatedSession { }
     }
 
     @Test
