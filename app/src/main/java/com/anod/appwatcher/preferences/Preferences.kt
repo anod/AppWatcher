@@ -58,9 +58,6 @@ class Preferences(
     @Volatile
     private var diagnosticAccountHash: String? = null
 
-    // Serializes account changes with writes that must apply to a specific saved account.
-    private val accountLock = Any()
-
     @Volatile
     private var accountSnapshot: AuthAccount? = null
         set(value) {
@@ -90,7 +87,7 @@ class Preferences(
 
     var account: AuthAccount?
         get() = accountSnapshot
-        set(value) = synchronized(accountLock) {
+        set(value) {
             editAccount(
                 account = value,
                 deviceRegistrationPending = null,
@@ -112,35 +109,29 @@ class Preferences(
     val deviceConfigRevision: Int
         get() = devicePreferences.getInt(DEVICE_CONFIG_REVISION, 0)
 
-    /** The saved account is no longer accessible to the app; scheduled sync stays paused until a token refresh succeeds. */
+    /** The saved account lost access to the app; scheduled sync stays paused until a token refresh for it succeeds. */
     val isAccountSignInRequired: Boolean
-        get() = devicePreferences.getBoolean(ACCOUNT_SIGN_IN_REQUIRED, false)
+        get() = accountSnapshot?.name?.let { it == inaccessibleAccountName } == true
 
-    /** Advances each time the account becomes inaccessible, so a screen can prompt once per occurrence. */
-    val accountSignInRequestId: Int
-        get() = devicePreferences.getInt(ACCOUNT_SIGN_IN_REQUEST_ID, 0)
+    private val inaccessibleAccountName: String?
+        get() = devicePreferences.getString(INACCESSIBLE_ACCOUNT_NAME, null)
 
     /**
-     * Records whether [account] lost access, only while it is still the saved account. The check and
-     * write share the account lock, so a request that finishes after another account is saved is ignored.
+     * Records that [account] lost access, or clears that once it regains access. The record only pauses sync
+     * while it names the saved account, so a late result for a replaced account cannot pause the new one.
      */
     suspend fun saveAccountSignInRequired(account: Account, required: Boolean): Boolean {
-        if (required == isAccountSignInRequired) {
+        if (required == (inaccessibleAccountName == account.name)) {
             return true
         }
         return withContext(Dispatchers.IO) {
-            synchronized(accountLock) {
-                val savedAccount = accountSnapshot
-                if (savedAccount?.name != account.name || savedAccount.type != account.type) {
-                    return@withContext true
+            devicePreferences.edit().apply {
+                if (required) {
+                    putString(INACCESSIBLE_ACCOUNT_NAME, account.name)
+                } else {
+                    remove(INACCESSIBLE_ACCOUNT_NAME)
                 }
-                devicePreferences.edit().apply {
-                    putBoolean(ACCOUNT_SIGN_IN_REQUIRED, required)
-                    if (required) {
-                        putInt(ACCOUNT_SIGN_IN_REQUEST_ID, accountSignInRequestId + 1)
-                    }
-                }.commit()
-            }
+            }.commit()
         }
     }
 
@@ -154,18 +145,16 @@ class Preferences(
         deviceRegistrationAuthorized: Boolean?,
         deviceConfigRevision: Int?
     ): Boolean = withContext(Dispatchers.IO) {
-        synchronized(accountLock) {
-            val committed = editAccount(
-                account,
-                deviceRegistrationPending,
-                deviceRegistrationAuthorized,
-                deviceConfigRevision
-            ).commit()
-            if (committed) {
-                accountSnapshot = account
-            }
-            committed
+        val committed = editAccount(
+            account,
+            deviceRegistrationPending,
+            deviceRegistrationAuthorized,
+            deviceConfigRevision
+        ).commit()
+        if (committed) {
+            accountSnapshot = account
         }
+        committed
     }
 
     suspend fun saveDeviceRegistrationPending(pending: Boolean): Boolean = withContext(Dispatchers.IO) {
@@ -184,7 +173,7 @@ class Preferences(
     ): SharedPreferences.Editor = devicePreferences.edit().apply {
         if (account?.name != accountSnapshot?.name || account?.type != accountSnapshot?.type) {
             // Lost access belongs to the previous account.
-            remove(ACCOUNT_SIGN_IN_REQUIRED)
+            remove(INACCESSIBLE_ACCOUNT_NAME)
         }
         if (account == null) {
             remove(ACCOUNT_NAME)
@@ -368,8 +357,7 @@ class Preferences(
         private const val DEVICE_REGISTRATION_PENDING = "device_registration_pending"
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
-        private const val ACCOUNT_SIGN_IN_REQUIRED = "account_sign_in_required"
-        private const val ACCOUNT_SIGN_IN_REQUEST_ID = "account_sign_in_request_id"
+        private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"
         private const val SORT_INDEX = "sort_index"

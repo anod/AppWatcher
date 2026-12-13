@@ -99,7 +99,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
-    private var promptedSignInRequestId = 0
+    private var signInPrompted = false
 
     init {
         viewState = MainViewState(
@@ -197,8 +197,10 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         if (viewState.account != prefs.account) {
             viewState = viewState.copy(account = prefs.account)
         }
-        // Sync may have lost account access while this screen stayed in memory; prompt once per occurrence.
-        if (prefs.isAccountSignInRequired && prefs.accountSignInRequestId != promptedSignInRequestId) {
+        // Sync may have lost account access while this screen stayed in memory; prompt once until access returns.
+        if (!prefs.isAccountSignInRequired) {
+            signInPrompted = false
+        } else if (!signInPrompted) {
             requestAccountSelection()
         }
         initAccount()
@@ -289,7 +291,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 if (userInitiated) {
                     // Re-opening the chooser for the account just picked would loop.
                     pendingAccountInitialization = null
-                    promptedSignInRequestId = prefs.accountSignInRequestId
+                    signInPrompted = true
                     viewState = viewState.copy(account = prefs.account, accountInitializedRetries = 0)
                     showAccountErrorToast("")
                 } else {
@@ -313,7 +315,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private fun requestAccountSelection() {
         pendingAccountInitialization = null
-        promptedSignInRequestId = prefs.accountSignInRequestId
+        signInPrompted = true
         viewState = viewState.copy(
             account = prefs.account,
             accountInitializedRetries = 0

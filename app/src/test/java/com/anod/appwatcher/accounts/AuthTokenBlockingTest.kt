@@ -59,13 +59,11 @@ class AuthTokenBlockingTest {
         val savedAccount = authToken.checkToken(account())
         assertTrue((savedAccount as CheckTokenResult.Error).error is CheckTokenError.NoAccount)
         assertTrue(preferences.isAccountSignInRequired)
-        assertEquals(1, preferences.accountSignInRequestId)
 
         provider.accessible = true
         assertTrue(authToken.checkToken(account()) is CheckTokenResult.Success)
 
         assertFalse("A direct refresh must resume scheduled sync", preferences.isAccountSignInRequired)
-        assertEquals(1, preferences.accountSignInRequestId)
     }
 
     @Test

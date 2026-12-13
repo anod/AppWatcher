@@ -292,37 +292,26 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
-    fun resumeAfterSyncLostAccountAccessRequestsAccountSelectionOnce() = runBlocking {
+    fun resumeRequestsAccountSelectionOnceUntilAccessReturns() = runBlocking {
         preferences.versionCode = 0
         tokenProvider.releaseFirst.countDown()
         viewModel.handleEvent(MainViewEvent.OnResume)
         awaitFirstToken()
         awaitUpgradeCheck()
+        val account = preferences.account!!.toAndroidAccount()
 
-        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
+        assertTrue(preferences.saveAccountSignInRequired(account, true))
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
 
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals("Returning from the chooser must not reopen it", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
-    }
 
-    @Test
-    fun resumeRequestsAccountSelectionAgainForEachNewLossOfAccess() = runBlocking {
-        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
-        val reopened = MainViewModel()
-        viewModelStore.put("reopened", reopened)
-        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
-        reopened.handleEvent(MainViewEvent.SetAccount(AccountSelectionResult.Canceled))
-        reopened.handleEvent(MainViewEvent.OnResume)
-        assertEquals("A canceled chooser must not reopen", null, awaitAccountSelectionRequest(reopened, timeoutMillis = 500))
-
-        // Access returns (e.g. via a manual sync) and is lost again by a later sync.
-        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), false))
-        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
-        reopened.handleEvent(MainViewEvent.OnResume)
-
-        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+        assertTrue(preferences.saveAccountSignInRequired(account, false))
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        assertTrue(preferences.saveAccountSignInRequired(account, true))
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        assertEquals("Access lost again must prompt again", firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
     }
 
     @Test
