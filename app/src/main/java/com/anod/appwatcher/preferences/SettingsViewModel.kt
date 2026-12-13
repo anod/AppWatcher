@@ -220,9 +220,9 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncToggle(checked: Boolean) {
+        prefs.isDriveSyncEnabled = checked
         driveSyncProblems.clear()
         if (checked) {
-            prefs.isDriveSyncEnabled = true
             viewState = viewState.copy(
                 isProgressVisible = true,
                 items = preferenceItems(prefs, inProgress = true, playServices, application, diagnostics.state.value)
@@ -240,7 +240,6 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                 }
             }
         } else {
-            prefs.isDriveSyncEnabled = false
             viewState = viewState.copy(
                 isProgressVisible = false,
                 items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)

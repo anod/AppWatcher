@@ -471,6 +471,7 @@ class GDriveFailureTest {
     private suspend fun withUploadService(block: suspend (UploadServiceRun) -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val service = UploadServiceRun(Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet())))
+        service.prefs.isDriveSyncEnabled = true
         val previousListener = AppLog.instance.listener
         AppLog.instance.listener = object : AppLog.Listener {
             override fun onLogException(tr: Throwable) {

@@ -54,8 +54,9 @@ class DriveSyncProblems(
         val problem = DriveSyncProblem.from(error) ?: return false
         AppLog.w("Google Drive backup paused: ${problem.key}", tag)
         synchronized(lock) {
-            // Remember the problem only once it is shown, so a later failure notifies after notifications are allowed.
-            if (preferences.driveSyncProblem != problem.key && canNotify()) {
+            // Skip late failures of a transfer that outlived disabling backup, and remember the problem only once
+            // it is shown, so a later failure notifies after notifications are allowed.
+            if (preferences.isDriveSyncEnabled && preferences.driveSyncProblem != problem.key && canNotify()) {
                 notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification(problem))
                 preferences.driveSyncProblem = problem.key
             }
@@ -63,7 +64,10 @@ class DriveSyncProblems(
         return true
     }
 
-    /** Forgets the last problem and dismisses its notification, e.g. after a successful sync or a backup toggle. */
+    /**
+     * Forgets the last problem and dismisses its notification, e.g. after a successful sync or a backup toggle.
+     * When disabling backup, write [Preferences.isDriveSyncEnabled] first so a failure still in flight cannot post again.
+     */
     fun clear() {
         synchronized(lock) {
             if (preferences.driveSyncProblem != null) {

@@ -21,6 +21,7 @@ import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.backup.DbBackupManager
 import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.backup.gdrive.DriveSyncProblem
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.SchedulesTable
 import com.anod.appwatcher.database.entities.Schedule
@@ -43,6 +44,7 @@ import info.anodsplace.playservices.GooglePlayServices
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.StringWriter
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -64,6 +66,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.robolectric.RobolectricTestRunner
@@ -421,15 +424,18 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun togglingDriveSyncDismissesTheDriveProblemNotification() {
+    fun turningDriveSyncOffDismissesTheDriveProblemAndIgnoresLateFailures() {
         preferences.isDriveSyncEnabled = true
         preferences.driveSyncProblem = DriveSyncProblem.StorageQuotaExceeded.key
         start()
 
         send(SettingsViewEvent.GDriveSyncToggle(false))
+        val lateFailureHandled = GlobalContext.get().get<DriveSyncProblems>().handle(IOException("AccountNotPresent"), "test")
 
+        assertTrue(lateFailureHandled)
         assertEquals(null, preferences.driveSyncProblem)
         assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.cancelled)
+        assertTrue(notifications.posted.none { it.first == SyncNotification.GMS_NOTIFICATION_ID })
     }
 
     @Test

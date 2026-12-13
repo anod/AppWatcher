@@ -73,6 +73,19 @@ class DriveSyncProblemsTest {
     }
 
     @Test
+    fun lateFailureAfterBackupIsDisabledDoesNotNotify() {
+        val notifications = TestNotificationManager()
+        val preferences = preferences(notifications)
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        preferences.isDriveSyncEnabled = false
+
+        assertTrue(problems.handle(removedAccount, TAG))
+
+        assertTrue(notifications.posted.isEmpty())
+        assertEquals(null, preferences.driveSyncProblem)
+    }
+
+    @Test
     fun clearWaitsForAnInProgressNotification() {
         val notifyStarted = CountDownLatch(1)
         val releaseNotify = CountDownLatch(1)
@@ -110,6 +123,7 @@ class DriveSyncProblemsTest {
     }
 
     private fun preferences(notifications: NotificationManager) = Preferences(app, notifications, scope, DiagnosticAllowlist(emptySet()))
+        .apply { isDriveSyncEnabled = true }
 
     private companion object {
         const val TAG = "DriveSyncProblemsTest"
