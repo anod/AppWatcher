@@ -71,7 +71,7 @@ class AuthTokenBlockingTest {
 
     @Test
     fun rejectedTokenRemainsAvailableWhileReplacementIsLoading() = runBlocking {
-        val provider = BlockingReplacementTokenProvider()
+        val provider = BlockingReplacementTokenProvider(interruptAsOperationCanceled = false, blockedRequest = 2)
         val authToken = AuthTokenBlocking.create(provider)
         val account = account()
         authToken.refreshToken(account)
@@ -120,7 +120,7 @@ class AuthTokenBlockingTest {
     @Test
     fun cancellationInterruptsBlockedTokenRequest() = runBlocking {
         for (interruptAsOperationCanceled in listOf(false, true)) {
-            val provider = BlockingReplacementTokenProvider(interruptAsOperationCanceled)
+            val provider = BlockingReplacementTokenProvider(interruptAsOperationCanceled, blockedRequest = 2)
             val authToken = AuthTokenBlocking.create(provider)
             val account = account()
             authToken.refreshToken(account)
@@ -203,8 +203,8 @@ class AuthTokenBlockingTest {
     }
 
     private class BlockingReplacementTokenProvider(
-        private val interruptAsOperationCanceled: Boolean = false,
-        private val blockedRequest: Int = 2
+        private val interruptAsOperationCanceled: Boolean,
+        private val blockedRequest: Int
     ) : AccountAuthTokenProvider {
         val replacementRequested = CountDownLatch(1)
         val releaseReplacement = CountDownLatch(1)
