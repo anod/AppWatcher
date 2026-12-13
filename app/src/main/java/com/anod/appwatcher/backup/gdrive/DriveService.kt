@@ -2,7 +2,6 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.content.Intent
-import androidx.core.util.Pair
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException
 import com.google.api.client.http.HttpRequestInitializer
@@ -17,7 +16,9 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 
 sealed class GDriveSpace(val name: String) {
     object Drive : GDriveSpace("drive")
@@ -30,9 +31,25 @@ class DriveService(private val service: Drive) {
         : this(createService(credential, appName))
 
     companion object {
-        private fun createService(credential: HttpRequestInitializer, appName: String): Drive = Drive.Builder(NetHttpTransport(), GsonFactory.getDefaultInstance(), credential)
+        private const val CONNECT_TIMEOUT_MILLIS = 20_000
+        private const val READ_TIMEOUT_MILLIS = 20_000
+        private const val WRITE_TIMEOUT_MILLIS = 60_000
+
+        private fun createService(credential: HttpRequestInitializer, appName: String): Drive = Drive.Builder(NetHttpTransport(), GsonFactory.getDefaultInstance(), boundedRequests(credential))
             .setApplicationName(appName)
             .build()
+
+        /**
+         * Bounds stalled connects, reads and uploads; google-http-client never times out body writes
+         * by default. A write timeout also moves the write to a helper thread, so interrupting a
+         * cancelled call abandons a stalled upload instead of blocking in the socket write.
+         */
+        private fun boundedRequests(credential: HttpRequestInitializer) = HttpRequestInitializer { request ->
+            credential.initialize(request)
+            request.setConnectTimeout(CONNECT_TIMEOUT_MILLIS)
+                .setReadTimeout(READ_TIMEOUT_MILLIS)
+                .setWriteTimeout(WRITE_TIMEOUT_MILLIS)
+        }
 
         fun extractUserRecoverableException(e: Exception): UserRecoverableAuthException? = if (e is UserRecoverableAuthIOException) {
             e.cause
@@ -44,9 +61,20 @@ class DriveService(private val service: Drive) {
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     /**
+     * Runs a blocking Drive call so cancellation interrupts it. An interrupted transport call fails
+     * with an IOException, which is reported as the cancellation that caused it.
+     */
+    private suspend fun <T> blocking(block: () -> T): T = try {
+        runInterruptible(dispatcher, block)
+    } catch (e: IOException) {
+        currentCoroutineContext().ensureActive()
+        throw e
+    }
+
+    /**
      * Creates a text file in the user's My Drive folder and returns its file ID.
      */
-    suspend fun createFile(name: String, mimeType: String, space: GDriveSpace): String = withContext(dispatcher) {
+    suspend fun createFile(name: String, mimeType: String, space: GDriveSpace): String = blocking {
         val metadata = File()
 //                .setSpaces(listOf(space.name))
             .setParents(listOf(space.name))
@@ -54,31 +82,38 @@ class DriveService(private val service: Drive) {
             .setName(name)
         val googleFile = service.files().create(metadata).execute()
             ?: throw IOException("Null result when requesting file creation.")
-        return@withContext googleFile.id
+        googleFile.id
     }
 
     /**
-     * Opens the file identified by `fileId` and returns a [Pair] of its name and
-     * contents.
+     * Copies the contents of the file identified by `fileId` to [outputStream].
      */
-    suspend fun readFile(fileId: String, outputStream: OutputStream) = withContext(dispatcher) {
-        service.files()[fileId].executeMediaAsInputStream().use { inputStream ->
-            inputStream.bufferedReader().use { reader ->
-                val writer = outputStream.bufferedWriter()
-                val buffer = CharArray(8192)
-                var n: Int
-                while (reader.read(buffer).also { n = it } != -1) {
-                    writer.write(buffer, 0, n)
-                }
-                writer.flush()
+    suspend fun readFile(fileId: String, outputStream: OutputStream) = blocking {
+        val response = service.files()[fileId].executeMedia()
+        val reader = response.content.bufferedReader()
+        try {
+            val writer = outputStream.bufferedWriter()
+            val buffer = CharArray(8192)
+            var n: Int
+            while (reader.read(buffer).also { n = it } != -1) {
+                // Socket reads ignore interrupts, so a download that keeps receiving data stops here.
+                if (Thread.interrupted()) throw InterruptedException("Drive download interrupted")
+                writer.write(buffer, 0, n)
             }
+            writer.flush()
+            reader.close()
+        } catch (e: Throwable) {
+            // Closing gzip content drains the rest of the download, so disconnect first.
+            runCatching { response.disconnect() }
+            runCatching { reader.close() }
+            throw e
         }
     }
 
     /**
      * Updates the file identified by `fileId` with the given `name` and `content`.
      */
-    suspend fun saveFile(fileId: String, contentType: String, content: InputStream): Any? = withContext(dispatcher) {
+    suspend fun saveFile(fileId: String, contentType: String, content: InputStream): Any? = blocking {
         service.files()
             .update(fileId, File(), InputStreamContent(contentType, content))
             .execute()
@@ -98,9 +133,9 @@ class DriveService(private val service: Drive) {
         mimeType: String,
         name: String,
         space: GDriveSpace
-    ): FileList = withContext(dispatcher) {
+    ): FileList = blocking {
         val query = "mimeType = '$mimeType' and name = '$name'"
-        return@withContext service
+        service
             .files()
             .list()
             .setOrderBy(orderBy)

@@ -17,8 +17,11 @@ import com.anod.appwatcher.database.entities.Price
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.sync.syncGDriveWithin
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
+import com.google.android.gms.tasks.TaskCompletionSource
+import com.google.android.gms.tasks.Tasks
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
 import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.api.client.http.HttpRequest
@@ -28,14 +31,18 @@ import com.google.api.client.http.javanet.NetHttpTransport
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.json.JsonWriter
 import info.anodsplace.notification.NotificationManager
+import info.anodsplace.playservices.GoogleSignInConnect
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -51,6 +58,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -74,8 +82,19 @@ import org.robolectric.util.ReflectionHelpers
 @Config(
     sdk = [36],
     application = Application::class,
-    shadows = [BackupTransportShadow::class, BackupCredentialShadow::class, BackupJsonWriterShadow::class, BackupSignInShadow::class],
-    instrumentedPackages = ["com.google.api.client", "info.anodsplace.framework.json", "com.google.android.gms.auth.api.signin"]
+    shadows = [
+        BackupTransportShadow::class,
+        BackupCredentialShadow::class,
+        BackupJsonWriterShadow::class,
+        BackupSignInShadow::class,
+        BackupSilentSignInShadow::class
+    ],
+    instrumentedPackages = [
+        "com.google.api.client",
+        "info.anodsplace.framework.json",
+        "com.google.android.gms.auth.api.signin",
+        "info.anodsplace.playservices"
+    ]
 )
 class GDriveFailureTest {
 
@@ -90,6 +109,8 @@ class GDriveFailureTest {
             .allowMainThreadQueries()
             .build()
         BackupTransportShadow.reset()
+        BackupSignInShadow.signedIn = true
+        BackupSilentSignInShadow.started = CountDownLatch(1)
         BackupJsonWriterShadow.cacheDir = context.cacheDir
         BackupJsonWriterShadow.evictCache = false
         BackupJsonWriterShadow.otherEvictionDir = null
@@ -98,6 +119,7 @@ class GDriveFailureTest {
 
     @After
     fun tearDown() {
+        BackupTransportShadow.stallReleased.countDown()
         db.close()
         listOf(context.cacheDir, context.noBackupFilesDir, File(context.noBackupFilesDir, "drive-staging")).forEach { dir ->
             dir.listFiles()?.filter { it.name.startsWith(AppListFile.fileName) }?.forEach {
@@ -346,6 +368,31 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun interruptedSilentSignInTimesOutDriveSync() = runBackup {
+        BackupSignInShadow.signedIn = false
+        val signIn = GDriveSilentSignIn(ApplicationContext(context))
+
+        val completed = syncGDriveWithin(STALL_BOUND_MILLIS, signIn::signInLocked) { fail("Pending sign-in returned an account") }
+
+        assertFalse("Pending silent sign-in must time out, not fail the sync", completed)
+        assertEquals("Silent sign-in was not reached", 0L, BackupSilentSignInShadow.started.count)
+    }
+
+    @Test
+    fun stalledDownloadIsAbandonedWithinDriveSyncBound() = runBackup {
+        BackupTransportShadow.stallDownload = true
+
+        assertStalledSyncIsAbandoned()
+    }
+
+    @Test
+    fun stalledUploadIsAbandonedWithinDriveSyncBound() = runBackup {
+        BackupTransportShadow.stallUpload = true
+
+        assertStalledSyncIsAbandoned()
+    }
+
+    @Test
     fun successfulRoundTripAndUploadCleanup() = runBackup {
         insertDeletionRecords()
         val tagId = db.tags().insert("Kept", Tag.DEFAULT_COLOR).toInt()
@@ -401,6 +448,19 @@ class GDriveFailureTest {
         }
         assertTrue(error is CancellationException)
         assertEquals(expected.message, error.message)
+        assertDeletionRecords()
+        assertNoStagingFiles()
+    }
+
+    private suspend fun assertStalledSyncIsAbandoned() {
+        insertDeletionRecords()
+
+        val completed = syncGDriveWithin(STALL_BOUND_MILLIS, { account }) { sync().doSync() }
+        val stalledMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - BackupTransportShadow.stallStartedAt)
+
+        assertFalse("Stalled Drive sync must time out", completed)
+        assertTrue("Stalled transfer was not reached", BackupTransportShadow.stallStartedAt > 0)
+        assertTrue("Stalled transfer held Drive sync for ${stalledMillis}ms", stalledMillis < BackupTransportShadow.STALL_MILLIS)
         assertDeletionRecords()
         assertNoStagingFiles()
     }
@@ -475,6 +535,11 @@ class GDriveFailureTest {
             task.cancel(true)
         }
     }
+
+    private companion object {
+        // Long enough to reach the stalled transfer, far shorter than the stall itself.
+        const val STALL_BOUND_MILLIS = 3_000L
+    }
 }
 
 @Implements(NetHttpTransport::class, isInAndroidSdk = false)
@@ -490,13 +555,21 @@ class BackupTransportShadow {
     }
 
     companion object {
+        const val STALL_MILLIS = 20_000L
+        private const val DRIP_MILLIS = 10L
         var downloadFailure: Exception? = null
         var uploadFailure: Exception? = null
         var listFailure: Exception? = null
         var quotaExceeded = false
         var remoteExists = true
+        var stallDownload = false
+        var stallUpload = false
         var uploaded: ByteArray? = null
         var remoteJson = """{"apps":[],"tags":[]}"""
+
+        @Volatile var stallStartedAt = 0L
+
+        @Volatile var stallReleased = CountDownLatch(1)
 
         fun reset() {
             downloadFailure = null
@@ -504,6 +577,10 @@ class BackupTransportShadow {
             listFailure = null
             quotaExceeded = false
             remoteExists = true
+            stallDownload = false
+            stallUpload = false
+            stallStartedAt = 0L
+            stallReleased = CountDownLatch(1)
             uploaded = null
             remoteJson = """{"apps":[],"tags":[]}"""
         }
@@ -513,6 +590,11 @@ class BackupTransportShadow {
             private val isUpload = url.path.contains("/upload/") || url.path.contains("upload-session")
             private val isDownload = url.query?.contains("alt=media") == true
             private val isInitiation = url.query?.contains("uploadType=resumable") == true
+            private val isStalledDownload = isDownload && stallDownload
+            private val isStalledUpload = isUpload && !isInitiation && stallUpload
+            private val released = stallReleased
+            private val stalledInput by lazy { stalledDownload(released) }
+            private val stalledOutput by lazy { stalledUpload(released) }
             private val body: String
                 get() = when {
                     isDownload -> remoteJson
@@ -526,7 +608,9 @@ class BackupTransportShadow {
             private val headers: Map<String, List<String>>
                 get() = buildMap {
                     put("Content-Type", listOf("application/json; charset=UTF-8"))
-                    put("Content-Length", listOf(body.toByteArray().size.toString()))
+                    if (!isStalledDownload) {
+                        put("Content-Length", listOf(body.toByteArray().size.toString()))
+                    }
                     if (isInitiation) {
                         put("Location", listOf("https://backup-test.invalid/upload-session"))
                     }
@@ -547,15 +631,70 @@ class BackupTransportShadow {
             }
             override fun disconnect() = Unit
             override fun usingProxy(): Boolean = false
-            override fun getOutputStream(): ByteArrayOutputStream = output
-            override fun getInputStream(): InputStream = ByteArrayInputStream(body.toByteArray())
+            override fun getOutputStream(): OutputStream = if (isStalledUpload) stalledOutput else output
+            override fun getInputStream(): InputStream = if (isStalledDownload) stalledInput else ByteArrayInputStream(body.toByteArray())
             override fun getErrorStream(): InputStream? = if (isUpload && quotaExceeded) inputStream else null
-            override fun getResponseCode(): Int = if (isUpload && quotaExceeded) 403 else 200
+            override fun getResponseCode(): Int = when {
+                isStalledUpload -> throw SocketTimeoutException("test upload got no response")
+                isUpload && quotaExceeded -> 403
+                else -> 200
+            }
             override fun getResponseMessage(): String = if (responseCode == 200) "OK" else "Forbidden"
             override fun getHeaderFields(): Map<String, List<String>> = headers
             override fun getHeaderField(name: String): String? = headers.entries.firstOrNull { it.key.equals(name, true) }?.value?.first()
             override fun getHeaderField(index: Int): String? = if (index == 0) "HTTP/1.1 $responseCode" else headers.values.elementAtOrNull(index - 1)?.first()
             override fun getHeaderFieldKey(index: Int): String? = headers.keys.elementAtOrNull(index - 1)
+        }
+
+        // One byte per read keeps each socket read under the read timeout while the download never ends.
+        private fun stalledDownload(released: CountDownLatch): InputStream = object : InputStream() {
+            private val deadline = stallStarted()
+
+            override fun read(): Int = if (drip()) ' '.code else -1
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (!drip()) return -1
+                b[off] = ' '.code.toByte()
+                return 1
+            }
+
+            private fun drip(): Boolean = !awaitLikeSocket(released, minOf(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DRIP_MILLIS))) &&
+                System.nanoTime() < deadline
+        }
+
+        // A peer that stops reading blocks socket writes until the transfer ends.
+        private fun stalledUpload(released: CountDownLatch): OutputStream = object : OutputStream() {
+            private val deadline = stallStarted()
+
+            override fun write(b: Int) {
+                awaitLikeSocket(released, deadline)
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                awaitLikeSocket(released, deadline)
+            }
+        }
+
+        private fun stallStarted(): Long {
+            stallStartedAt = System.nanoTime()
+            return stallStartedAt + TimeUnit.MILLISECONDS.toNanos(STALL_MILLIS)
+        }
+
+        /** Waits like blocking socket I/O, which defers interrupts until it returns. Returns true once [released]. */
+        private fun awaitLikeSocket(released: CountDownLatch, deadlineNanos: Long): Boolean {
+            var interrupted = false
+            try {
+                while (true) {
+                    try {
+                        return released.await(deadlineNanos - System.nanoTime(), TimeUnit.NANOSECONDS)
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+            } finally {
+                if (interrupted) Thread.currentThread().interrupt()
+            }
         }
     }
 }
@@ -569,11 +708,29 @@ class BackupCredentialShadow {
 @Implements(GoogleSignIn::class, isInAndroidSdk = false)
 class BackupSignInShadow {
     companion object {
+        var signedIn = true
+
         @JvmStatic
         @Implementation
-        fun getLastSignedInAccount(context: Context): GoogleSignInAccount = GoogleSignInAccount.fromAccount(
-            Account("backup-test@example.invalid", "com.google")
-        )
+        fun getLastSignedInAccount(context: Context): GoogleSignInAccount? = if (signedIn) {
+            GoogleSignInAccount.fromAccount(Account("backup-test@example.invalid", "com.google"))
+        } else {
+            null
+        }
+    }
+}
+
+@Implements(GoogleSignInConnect::class, isInAndroidSdk = false)
+class BackupSilentSignInShadow {
+    @Implementation
+    fun connectLocked(): Account {
+        started.countDown()
+        // Play services never answers this silent sign-in.
+        return Tasks.await(TaskCompletionSource<Account>().task)
+    }
+
+    companion object {
+        @Volatile var started = CountDownLatch(1)
     }
 }
 

@@ -1,5 +1,6 @@
 package com.anod.appwatcher.sync
 
+import android.accounts.Account
 import android.content.ContentValues
 import android.content.Intent
 import android.os.Build
@@ -60,7 +61,9 @@ import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.Koin
 import org.koin.core.parameter.parametersOf
 
@@ -130,6 +133,8 @@ class UpdateCheck(
         private const val BULK_SIZE = 20
         internal const val MAX_CHUNK_ATTEMPTS = 3
         private const val CHUNK_RETRY_DELAY_MILLIS = 250L
+        // Drive maintenance runs inside the Play session, so a stalled transfer must not hold it.
+        private const val DRIVE_SYNC_TIMEOUT_MILLIS = 2 * DateUtils.MINUTE_IN_MILLIS
         internal const val EXTRAS_MANUAL = "manual"
 
         const val SYNC_STOP = "com.anod.appwatcher.sync.start"
@@ -786,10 +791,14 @@ class UpdateCheck(
 
             try {
                 AppLog.i("Perform Google Drive sync", "UpdateCheck")
-                val googleAccount = signIn.signInLocked()
-                val worker = koin.get<GDriveSync> { parametersOf(googleAccount) }
-                worker.doSync()
-                pref.lastDriveSyncTime = System.currentTimeMillis()
+                val completed = syncGDriveWithin(DRIVE_SYNC_TIMEOUT_MILLIS, signIn::signInLocked) { googleAccount ->
+                    koin.get<GDriveSync> { parametersOf(googleAccount) }.doSync()
+                }
+                if (completed) {
+                    pref.lastDriveSyncTime = System.currentTimeMillis()
+                } else {
+                    AppLog.e("Perform Google Drive sync timed out after ${DRIVE_SYNC_TIMEOUT_MILLIS}ms", "UpdateCheck")
+                }
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
                     AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")
@@ -1026,6 +1035,18 @@ internal fun reconcileUnavailableUpdate(
     }
     return UnavailableUpdateAction.SUPPRESS
 }
+
+/**
+ * Signs in to Google Drive and syncs within [timeoutMillis], returning false on timeout. Cancellation
+ * interrupts the blocking silent sign-in and Drive transfers, so the caller's session is released.
+ */
+internal suspend fun syncGDriveWithin(
+    timeoutMillis: Long,
+    signIn: () -> Account,
+    sync: suspend (Account) -> Unit
+): Boolean = withTimeoutOrNull(timeoutMillis) {
+    sync(runInterruptible(Dispatchers.IO, signIn))
+} != null
 
 internal suspend fun <T, R> fetchAllChunks(
     chunks: List<T>,
