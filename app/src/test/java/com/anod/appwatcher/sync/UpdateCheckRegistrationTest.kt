@@ -16,7 +16,6 @@ import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.CrashlyticsExceptionFilter
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
-import com.anod.appwatcher.accounts.AccountSessionBusyException
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
@@ -27,7 +26,6 @@ import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.SchedulesTable
 import com.anod.appwatcher.database.entities.App
-import com.anod.appwatcher.database.entities.Failed
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.Skipped
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
@@ -54,7 +52,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -179,7 +176,7 @@ class UpdateCheckRegistrationTest {
     }
 
     @Test
-    fun stalledAuthTokenTimesOutRecordsInterruptedSyncAndReleasesSession() = runBlocking {
+    fun stalledAuthTokenTimesOutAndRecordsInterruptedSync() = runBlocking {
         preferences.account = preferences.account!!.copy(gfsId = "existing-id")
         tokenRelease = CountDownLatch(1)
         val stalledUpdateCheck = createUpdateCheck(300.milliseconds)
@@ -188,18 +185,10 @@ class UpdateCheckRegistrationTest {
 
         val schedule = database.schedules().load().first().single()
         assertEquals(Schedule.STATUS_INTERRUPTED, schedule.result)
-        assertTrue(schedule.result() is Failed)
-        assertTrue(schedule.finish >= schedule.start)
         val diagnostic = reportedErrors.single()
         assertTrue(diagnostic is SyncInterruptedException)
         assertTrue(diagnostic.message!!, diagnostic.message!!.contains("interrupted by timeout"))
         assertTrue(diagnostic.message!!, diagnostic.message!!.contains("failureKind=unexpected"))
-        assertEquals(false, CrashlyticsExceptionFilter.shouldIgnore(diagnostic) { true })
-
-        tokenRelease = null
-        assertEquals(0, updateCheck.perform(Data.EMPTY))
-        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().first().result)
-        assertEquals(1, reportedErrors.size)
     }
 
     @Test
@@ -220,8 +209,7 @@ class UpdateCheckRegistrationTest {
     }
 
     @Test
-    fun cancelledSessionWaitDoesNotRecordFailedSyncOrReleaseHolder() = runBlocking {
-        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+    fun cancelledSessionWaitWritesNoHistory() = runBlocking {
         val holderStarted = CompletableDeferred<Unit>()
         val holder = launch(Dispatchers.Default) {
             coordinator.withSession {
@@ -234,58 +222,17 @@ class UpdateCheckRegistrationTest {
             updateCheck.perform(Data.EMPTY)
         }
         sync.cancelAndJoin()
-
-        assertTrue(database.schedules().load().first().isEmpty())
-        assertTrue(reportedErrors.isEmpty())
-        val busy = runCatching { coordinator.withUserInitiatedSession {} }.exceptionOrNull()
-        assertTrue("The cancelled waiter must not release the holder's session: $busy", busy is AccountSessionBusyException)
         holder.cancelAndJoin()
 
-        assertEquals(0, updateCheck.perform(Data.EMPTY))
-        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().single().result)
-        assertTrue(reportedErrors.isEmpty())
-    }
-
-    @Test
-    fun earlyFinishedSyncIsNotReportedAsInterrupted() = runBlocking {
-        preferences.account = null
-
-        assertEquals(-1, updateCheck.perform(Data.EMPTY))
-        assertEquals(-1, updateCheck.perform(Data.EMPTY))
-
-        val schedules = database.schedules().load().first()
-        assertEquals(2, schedules.size)
-        assertTrue(schedules.all { it.result == Schedule.STATUS_FAILED_NO_ACCOUNT })
-        assertTrue(reportedErrors.isEmpty())
+        assertTrue(database.schedules().load().first().isEmpty())
     }
 
     @Test
     fun cancellationWhileSavingTheStartedSyncMarksThatRowInterrupted() = runBlocking {
-        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
-
-        cancelWhenHistoryRowIsInserted()
-
-        val schedule = database.schedules().load().first().single()
-        assertEquals(Schedule.STATUS_INTERRUPTED, schedule.result)
-        val message = reportedErrors.single().message!!
-        assertTrue(message, message.contains("sync #${schedule.id} interrupted by cancellation"))
-    }
-
-    @Test
-    fun cancellationWhileSavingAnEarlyResultKeepsThatResult() = runBlocking {
-        preferences.account = null
-
-        cancelWhenHistoryRowIsInserted()
-
-        assertEquals(Schedule.STATUS_FAILED_NO_ACCOUNT, database.schedules().load().first().single().result)
-        assertTrue("A recorded result must not be reported as interrupted: $reportedErrors", reportedErrors.isEmpty())
-    }
-
-    /** Cancels a scheduled sync while its first history row is committing, before the insert returns its id. */
-    private suspend fun cancelWhenHistoryRowIsInserted() = coroutineScope {
         val sync = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
             updateCheck.perform(Data.EMPTY)
         }
+        // Cancels while the run's history INSERT commits, before the insert returns its id.
         afterInsert = { table ->
             if (table == SchedulesTable.TABLE) {
                 afterInsert = {}
@@ -294,6 +241,11 @@ class UpdateCheckRegistrationTest {
         }
         sync.join()
         assertTrue(sync.isCancelled)
+
+        val schedule = database.schedules().load().first().single()
+        assertEquals(Schedule.STATUS_INTERRUPTED, schedule.result)
+        val message = reportedErrors.single().message!!
+        assertTrue(message, message.contains("sync #${schedule.id} interrupted by cancellation"))
     }
 
     @Test

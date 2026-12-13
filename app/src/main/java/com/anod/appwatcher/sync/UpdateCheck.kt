@@ -151,7 +151,10 @@ class UpdateCheck(
     private suspend fun performSerialized(extras: Data): Int {
         val manualSync = extras.getBoolean(EXTRAS_MANUAL, false)
         AppLog.i("Perform ${if (manualSync) "manual" else "scheduled"} sync", "UpdateCheck")
-        val schedule = Schedule(manualSync)
+        // Non-cancellable so a cancelled run still gets the id of its committed row and can finish it.
+        val schedule = withContext(NonCancellable) {
+            Schedule(manualSync).let { it.copy(id = SchedulesTable.Queries.insert(it, database)) }
+        }
         return try {
             withTimeout(syncTimeout) {
                 syncSerialized(schedule, manualSync)
@@ -167,19 +170,13 @@ class UpdateCheck(
 
     private suspend fun recordInterruptedSync(schedule: Schedule, timedOut: Boolean) {
         try {
-            val interrupted = schedule.finish(Schedule.STATUS_INTERRUPTED)
-            val recorded = if (schedule.id == -1L) {
-                SchedulesTable.Queries.save(interrupted, database)
-                true
-            } else {
-                database.schedules().markInterrupted(schedule.id, interrupted.finish) > 0
-            }
-            val durationMs = interrupted.finish - interrupted.start
+            val finish = System.currentTimeMillis()
+            val recorded = database.schedules().markInterrupted(schedule.id, finish) > 0
             val reason = if (timedOut) "timeout" else "cancellation"
             val message = "${if (schedule.reason == Schedule.REASON_MANUAL) "manual" else "scheduled"} " +
-                "sync #${interrupted.id} interrupted by $reason; " +
-                "started=${Instant.ofEpochMilli(interrupted.start)}; " +
-                "durationMs=$durationMs; " +
+                "sync #${schedule.id} interrupted by $reason; " +
+                "started=${Instant.ofEpochMilli(schedule.start)}; " +
+                "durationMs=${finish - schedule.start}; " +
                 "failureKind=${if (timedOut) "unexpected" else "expected-transient"}"
             if (recorded) {
                 AppLog.e(message, "UpdateCheck", SyncInterruptedException(message))
@@ -225,7 +222,6 @@ class UpdateCheck(
             }
             context.sendBroadcast(startIntent)
             AppLog.d("Last update viewed: $lastUpdatesViewed")
-            SchedulesTable.Queries.save(schedule, database)
             val installedPackageStates = packageStates.reload(listOf("com.android.vending"))
             val playStoreVersion = installedPackageStates.stateFor("com.android.vending").packageInfo.versionCode
             AppLog.i(
@@ -522,8 +518,6 @@ class UpdateCheck(
     private suspend fun saveFailedSchedule(schedule: Schedule, status: Int): Schedule {
         val failedSchedule = schedule.finish(status)
         SchedulesTable.Queries.save(failedSchedule, database)
-        // Keeps a later interruption from inserting a second row for this run.
-        schedule.id = failedSchedule.id
         return failedSchedule
     }
 

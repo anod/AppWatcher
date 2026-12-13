@@ -12,7 +12,6 @@ import androidx.room.Update
 import com.anod.appwatcher.database.entities.Schedule
 import java.util.concurrent.Callable
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
@@ -41,14 +40,10 @@ interface SchedulesTable {
     object Queries {
         @Transaction
         suspend fun save(schedule: Schedule, db: AppsDatabase) {
-            // A cancelled caller must still receive the id of a committed insert, or it can neither
-            // finish that row nor tell it apart from a run that never saved one.
-            withContext(NonCancellable) {
-                if (schedule.id == -1L) {
-                    schedule.id = insert(schedule, db)
-                } else {
-                    db.schedules().update(schedule)
-                }
+            if (schedule.id == -1L) {
+                schedule.id = insert(schedule, db)
+            } else {
+                db.schedules().update(schedule)
             }
         }
 
