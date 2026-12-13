@@ -2,6 +2,7 @@ package com.anod.appwatcher.accounts
 
 import android.accounts.Account
 import android.os.Build
+import android.os.SystemClock
 import com.anod.appwatcher.preferences.Preferences
 import finsky.api.DfeApi
 import info.anodsplace.applog.AppLog
@@ -16,7 +17,9 @@ import kotlinx.coroutines.withContext
 class AuthTokenUnavailableException : IllegalStateException("Unable to retrieve authentication token")
 class AccountSessionBusyException : IllegalStateException("A Play Store synchronization is in progress")
 
-class PlaySessionCoordinator {
+class PlaySessionCoordinator(
+    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime
+) {
     private class Holder(
         val owner: String,
         val acquiredAt: Long
@@ -49,7 +52,7 @@ class PlaySessionCoordinator {
 
     fun updateStage(stage: String) {
         val current = holder ?: return
-        val now = System.currentTimeMillis()
+        val now = elapsedRealtime()
         AppLog.i(
             "${current.owner} stage $stage (previous=${current.stage} ${now - current.stageAt}ms, " +
                 "total=${now - current.acquiredAt}ms)",
@@ -61,13 +64,13 @@ class PlaySessionCoordinator {
 
     fun describeHolder(): String {
         val current = holder ?: return "holder=none"
-        val now = System.currentTimeMillis()
+        val now = elapsedRealtime()
         return "holder=${current.owner}; heldMs=${now - current.acquiredAt}; " +
             "stage=${current.stage}; stageMs=${now - current.stageAt}"
     }
 
     private suspend fun <T> holdSession(owner: String, action: suspend () -> T): T = try {
-        holder = Holder(owner, System.currentTimeMillis())
+        holder = Holder(owner, elapsedRealtime())
         AppLog.i("$owner acquired session", "PlaySession")
         action()
     } finally {

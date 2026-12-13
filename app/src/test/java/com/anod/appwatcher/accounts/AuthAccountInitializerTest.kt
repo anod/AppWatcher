@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
+import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.notification.NotificationManager
 import java.io.IOException
@@ -200,21 +201,38 @@ class AuthAccountInitializerTest {
     }
 
     @Test
-    fun sessionHolderDescribesOwnerAndStageUntilReleased() = runBlocking {
-        val playSessionCoordinator = PlaySessionCoordinator()
+    fun sessionHolderMeasuresStagesWithElapsedClockUntilReleased() = runBlocking {
+        var elapsed = 1_000L
+        val playSessionCoordinator = PlaySessionCoordinator(elapsedRealtime = { elapsed })
+        val messages = mutableListOf<String>()
+        val previousLogger = AppLog.logger
+        AppLog.logger = object : AppLog.Logger {
+            override fun println(priority: Int, tag: String, msg: String) {
+                messages.add(msg)
+            }
+        }
         assertEquals("holder=none", playSessionCoordinator.describeHolder())
 
         try {
             playSessionCoordinator.withSession(owner = "scheduled-sync") {
+                elapsed += 500
                 playSessionCoordinator.updateStage("load-apps")
-                val holder = playSessionCoordinator.describeHolder()
-                assertTrue(holder, holder.startsWith("holder=scheduled-sync; heldMs="))
-                assertTrue(holder, holder.contains("; stage=load-apps; stageMs="))
+                elapsed += 300
+                assertEquals(
+                    "holder=scheduled-sync; heldMs=800; stage=load-apps; stageMs=300",
+                    playSessionCoordinator.describeHolder()
+                )
                 throw IOException("sync failed")
             }
         } catch (_: IOException) {
+        } finally {
+            AppLog.logger = previousLogger
         }
 
+        assertTrue(
+            messages.toString(),
+            messages.any { it.endsWith("scheduled-sync stage load-apps (previous=started 500ms, total=500ms)") }
+        )
         assertEquals("holder=none", playSessionCoordinator.describeHolder())
         playSessionCoordinator.withUserInitiatedSession { }
     }

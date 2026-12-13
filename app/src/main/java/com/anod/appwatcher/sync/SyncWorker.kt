@@ -6,6 +6,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
 import info.anodsplace.applog.AppLog
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
@@ -20,7 +21,8 @@ class SyncWorker(appContext: Context, workerParams: WorkerParameters) : Coroutin
             AppLog.w("Sync work $id stopped: ${describeStopReason()}", "SyncWorker")
             throw e
         } catch (e: Exception) {
-            AppLog.e("Sync work $id failed: ${describeStopReason()}; failureKind=unexpected", "SyncWorker", e)
+            val failure = SyncWorkerFailureException(id, describeStopReason(), e)
+            AppLog.e(checkNotNull(failure.message), "SyncWorker", failure)
             throw e
         }
 
@@ -56,5 +58,19 @@ class SyncWorker(appContext: Context, workerParams: WorkerParameters) : Coroutin
             else -> "unknown"
         }
         return "$name($reason)"
+    }
+}
+
+/** Reports failures escaping [UpdateCheck] with exception type names only, never messages or causes. */
+internal class SyncWorkerFailureException(
+    workId: UUID,
+    stopReason: String,
+    error: Throwable
+) : Exception(
+    "Sync work $workId failed: $stopReason; failureKind=unexpected; " +
+        "causeChain=${SyncFailureException.describeCauseChain(error)}"
+) {
+    init {
+        stackTrace = error.stackTrace
     }
 }

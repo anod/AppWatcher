@@ -55,7 +55,7 @@ fun createAppModule(): Module = module {
         )
     }
     factory { get<Application>().packageManager }
-    singleOf(::PlaySessionCoordinator)
+    single { PlaySessionCoordinator() }
     single { DiagnosticAllowlist.parse(BuildConfig.DIAGNOSTIC_ACCOUNT_HASHES) }
     single {
         WorkInfoSource { name ->

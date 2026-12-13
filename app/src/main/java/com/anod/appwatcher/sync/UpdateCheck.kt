@@ -1146,6 +1146,8 @@ internal class SyncFailureException(
         private fun Throwable.describeChain(): String =
             causeChain().joinToString(" <- ", transform = Throwable::syncFailureDescription)
 
+        internal fun describeCauseChain(error: Throwable): String = error.describeChain()
+
         private fun Throwable.causeChain(): List<Throwable> {
             val causes = mutableListOf<Throwable>()
             val seen = mutableSetOf<Throwable>()
