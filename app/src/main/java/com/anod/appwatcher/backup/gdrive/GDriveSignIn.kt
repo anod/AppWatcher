@@ -90,7 +90,6 @@ class GDriveSignIn(private val context: ApplicationContext) {
         suspendCancellableCoroutine<Unit> { continuation ->
             client.signOut().addOnCompleteListener { task ->
                 when {
-                    task.isCanceled -> continuation.cancel()
                     task.isSuccessful -> continuation.resume(Unit)
                     else -> continuation.resumeWithException(task.exception ?: IllegalStateException("Google Drive sign out failed"))
                 }

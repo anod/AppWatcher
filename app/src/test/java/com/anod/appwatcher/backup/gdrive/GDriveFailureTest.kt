@@ -2,6 +2,7 @@ package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
 import android.app.Application
+import android.app.Notification
 import android.content.Context
 import android.os.Looper
 import androidx.room.Room
@@ -9,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import androidx.work.ListenableWorker
 import androidx.work.testing.TestListenableWorkerBuilder
+import com.anod.appwatcher.R
 import com.anod.appwatcher.backup.DbJsonReader
 import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.database.AppListTable
@@ -193,6 +195,9 @@ class GDriveFailureTest {
             assertEquals("Failed backup advanced last-success time", 123L, service.prefs.lastDriveSyncTime)
             assertDeletionRecords()
             assertEquals("Full Drive must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifiedIds)
+            val notification = service.notifications.posted.single().second
+            assertEquals(context.getString(R.string.google_drive_sync_failed), notification.extras.getString(Notification.EXTRA_TITLE))
+            assertEquals(context.getString(R.string.google_drive_storage_full), notification.extras.getString(Notification.EXTRA_TEXT))
             assertTrue("Full Drive must not be reported: ${service.reportedErrors}", service.reportedErrors.isEmpty())
             assertTrue(service.notifications.cancelled.isEmpty())
 
@@ -227,6 +232,11 @@ class GDriveFailureTest {
 
             assertEquals(DriveSyncProblem.AccountNotPresent.key, service.prefs.driveSyncProblem)
             assertEquals("Removed account must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifiedIds)
+            val notification = service.notifications.posted.single().second
+            assertEquals(context.getString(R.string.google_drive_account_not_found), notification.extras.getString(Notification.EXTRA_TITLE))
+            val action = notification.extras.getString(Notification.EXTRA_TEXT)!!
+            assertEquals(context.getString(R.string.google_drive_backup_paused_action), action)
+            assertTrue("Keep the collapsed notification action short", action.length <= 42)
             assertTrue("Removed account must not be reported: ${service.reportedErrors}", service.reportedErrors.isEmpty())
         }
     }

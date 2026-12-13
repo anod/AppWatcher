@@ -126,15 +126,21 @@ class DriveSyncProblems(
     private fun notification(problem: DriveSyncProblem) = NotificationCompat.Builder(context.actual, SyncNotification.AUTHENTICATION_ID)
         .setAutoCancel(true)
         .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(context.getString(R.string.google_drive_sync_failed))
+        .setContentTitle(context.getString(problem.title))
         .setContentText(context.getString(problem.message))
         .setContentIntent(PendingIntent.getActivity(context.actual, 0, problem.resolution(), PendingIntent.FLAG_IMMUTABLE))
         .build()
 
+    private val DriveSyncProblem.title: Int
+        get() = when (this) {
+            DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_sync_failed
+            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_account_not_found
+        }
+
     private val DriveSyncProblem.message: Int
         get() = when (this) {
             DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_storage_full
-            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_account_required
+            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_backup_paused_action
         }
 
     private fun DriveSyncProblem.resolution(): Intent = when (this) {

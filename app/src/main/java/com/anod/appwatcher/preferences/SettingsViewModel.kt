@@ -1,5 +1,6 @@
 package com.anod.appwatcher.preferences
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -242,10 +243,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     when (e) {
                         is GDriveSignIn.GoogleSignInRequestException -> emitAction(SettingsViewAction.GDriveErrorIntent(e.intent))
                         is GDriveSignIn.GoogleSignInFailedException -> onGDriveLoginResult(false, e.resultCode)
-                        else -> {
-                            AppLog.e("Google Drive sign in failed", e)
-                            onGDriveLoginResult(false, 0)
-                        }
+                        else -> onGDriveLoginResult(false, 0)
                     }
                 }
             }
@@ -261,6 +259,13 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun onGDriveActivityResult(activityResult: ActivityResult) {
+        if (activityResult.resultCode == Activity.RESULT_CANCELED && prefs.isDriveAccountSignInRequired) {
+            viewState = viewState.copy(
+                isProgressVisible = false,
+                items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
+            )
+            return
+        }
         viewModelScope.launch {
             try {
                 gDriveSignIn.onActivityResult(activityResult.resultCode, activityResult.data)

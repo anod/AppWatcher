@@ -38,6 +38,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
+import com.google.android.gms.tasks.CancellationTokenSource
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
 import info.anodsplace.applog.AppLog
@@ -94,8 +95,6 @@ class SettingsViewModelTest {
         DiagnosticAllowlist(setOf(DiagnosticAccounts.hash("diagnostic-account")))
     )
     private val originalLogger = AppLog.logger
-    private val originalListener = AppLog.instance.listener
-    private val reportedErrors = CopyOnWriteArrayList<Throwable>()
     private val viewModelStore = ViewModelStore()
     private val actions = CopyOnWriteArrayList<SettingsViewAction>()
     private val backupUri = Uri.parse("content://com.anod.appwatcher.test/backup.json")
@@ -105,11 +104,6 @@ class SettingsViewModelTest {
 
     @Before
     fun setUp() {
-        AppLog.instance.listener = object : AppLog.Listener {
-            override fun onLogException(tr: Throwable) {
-                reportedErrors += tr
-            }
-        }
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
         database = Room.inMemoryDatabaseBuilder(app, AppsDatabase::class.java).allowMainThreadQueries().build()
         val recorder = DiagnosticRecorder(app, preferences, CoroutineScope(recorderJob + Dispatchers.IO), workInfos = { emptyList() })
@@ -125,7 +119,6 @@ class SettingsViewModelTest {
         runBlocking { recorderJob.cancelAndJoin() }
         appScope.cancel()
         AppLog.logger = originalLogger
-        AppLog.instance.listener = originalListener
     }
 
     private fun start() {
@@ -539,27 +532,43 @@ class SettingsViewModelTest {
     @Test
     fun cancelledDriveSignInTurnsDriveSyncOffAndReportsTheResultCode() {
         preferences.isDriveSyncEnabled = true
-        preferences.isDriveAccountSignInRequired = true
         start()
 
         send(driveSignInResult(Activity.RESULT_CANCELED, null))
 
         awaitUntil("the login error") { actions.isNotEmpty() }
         assertFalse(preferences.isDriveSyncEnabled)
-        assertTrue(preferences.isDriveAccountSignInRequired)
         assertEquals("Drive login error ${Activity.RESULT_CANCELED}", (actions.single() as SettingsViewAction.ShowToast).text)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
     }
 
     @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class, ShadowSupportedPlayServices::class])
+    fun cancellingAccountSelectionKeepsBackupPausedAndTheSelectionActionEnabled() {
+        assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+        actions.clear()
+
+        send(driveSignInResult(Activity.RESULT_CANCELED, null))
+
+        assertTrue(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertTrue(item("drive-sync-now").enabled)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
     fun driveSignInResultWithoutAnAccountReportsTheGoogleApiErrorAndKeepsDriveSyncOff() {
         preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
         start()
 
         send(driveSignInResult(Activity.RESULT_OK, Intent().putExtra("unrelated", "extra")))
 
         awaitUntil("the login error") { actions.isNotEmpty() }
         assertFalse(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
         assertEquals("Drive login error ${CommonStatusCodes.INTERNAL_ERROR}", (actions.single() as SettingsViewAction.ShowToast).text)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
     }
@@ -629,9 +638,32 @@ class SettingsViewModelTest {
         DriveAccountSelectionClientShadow.signOutResult.setException(IOException("Cannot reset Drive session"))
         awaitUntil("the sign-in error") { actions.isNotEmpty() }
 
-        assertEquals(reportedErrors.joinToString { it.stackTraceToString() }, listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
         assertTrue(preferences.isDriveAccountSignInRequired)
         assertFalse(preferences.isDriveSyncEnabled)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.single() is SettingsViewAction.ShowToast)
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun cancelledSessionResetStopsProgressAndKeepsBackupPaused() {
+        val cancellation = CancellationTokenSource()
+        DriveAccountSelectionClientShadow.signOutResult = TaskCompletionSource(cancellation.token)
+        DriveAccountSelectionClientShadow.calls.clear()
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+
+        send(SettingsViewEvent.GDriveSyncNow)
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+        cancellation.cancel()
+        awaitUntil("the sign-in error") { actions.isNotEmpty() }
+
+        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
         assertTrue(actions.single() is SettingsViewAction.ShowToast)
     }
 
@@ -644,7 +676,7 @@ class SettingsViewModelTest {
 
         send(event)
 
-        assertEquals(reportedErrors.joinToString { it.stackTraceToString() }, listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
         assertTrue(actions.isEmpty())
         assertTrue(preferences.isDriveAccountSignInRequired)
         DriveAccountSelectionClientShadow.signOutResult.setResult(null)
