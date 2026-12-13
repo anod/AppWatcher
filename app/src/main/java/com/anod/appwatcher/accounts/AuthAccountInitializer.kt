@@ -181,9 +181,7 @@ class AuthAccountInitializer(
             AppLog.d("Exception during token refresh. Persisting account anyway, ${e.message}")
             throw e
         }
-        if (preferences.isAccountSignInRequired && !preferences.saveAccountSignInRequired(false)) {
-            AppLog.e("Unable to clear account sign-in requirement", "AuthAccount")
-        }
+        clearSignInRequired()
 
         clearDeviceRegistrationAuthorization()
         val authAccount = deviceRegistration.ensure(
@@ -208,8 +206,15 @@ class AuthAccountInitializer(
         } catch (e: AccountInaccessibleException) {
             requireSignIn(e)
         }
+        clearSignInRequired()
         playSessionCoordinator.updateStage("device-registration")
         return deviceRegistration.ensure(account, allowCheckIn = false)
+    }
+
+    private suspend fun clearSignInRequired() {
+        if (!preferences.saveAccountSignInRequired(false)) {
+            AppLog.e("Unable to clear account sign-in requirement", "AuthAccount")
+        }
     }
 
     private suspend fun requireSignIn(e: AccountInaccessibleException): Nothing {

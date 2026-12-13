@@ -74,5 +74,7 @@ class AuthRecoveringDfeApiTest {
         override fun invalidateAuthToken(token: String) {
             invalidatedTokens.add(token)
         }
+
+        override fun isAccessible(account: Account) = true
     }
 }

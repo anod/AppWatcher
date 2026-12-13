@@ -99,15 +99,25 @@ class Preferences(
     val isDeviceRegistrationAuthorized: Boolean
         get() = devicePreferences.getBoolean(DEVICE_REGISTRATION_AUTHORIZED, false)
 
-    /** The saved account is no longer accessible; sync stays off until the user selects an account again. */
+    /** The saved account is no longer accessible; scheduled sync stays off until the account is accessible again. */
     val isAccountSignInRequired: Boolean
         get() = devicePreferences.getBoolean(ACCOUNT_SIGN_IN_REQUIRED, false)
 
+    /** Changes each time the account becomes inaccessible, so a screen can prompt once per occurrence. */
+    val accountSignInRequestId: Int
+        get() = devicePreferences.getInt(ACCOUNT_SIGN_IN_REQUEST_ID, 0)
+
     suspend fun saveAccountSignInRequired(required: Boolean): Boolean = withContext(Dispatchers.IO) {
-        devicePreferences.edit().putBoolean(ACCOUNT_SIGN_IN_REQUIRED, required).commit()
+        if (required == isAccountSignInRequired) {
+            return@withContext true
+        }
+        devicePreferences.edit().apply {
+            putBoolean(ACCOUNT_SIGN_IN_REQUIRED, required)
+            if (required) putInt(ACCOUNT_SIGN_IN_REQUEST_ID, accountSignInRequestId + 1)
+        }.commit()
     }
 
-    /** The Drive backup problem the user was last notified about, until a Drive sync succeeds. */
+    /** The Drive backup problem the user was last notified about, until it is cleared. */
     var driveSyncProblem: String?
         get() = devicePreferences.getString(DRIVE_SYNC_PROBLEM, null)
         set(value) = devicePreferences.edit().apply {
@@ -334,6 +344,7 @@ class Preferences(
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
         private const val ACCOUNT_SIGN_IN_REQUIRED = "account_sign_in_required"
+        private const val ACCOUNT_SIGN_IN_REQUEST_ID = "account_sign_in_request_id"
         private const val DRIVE_SYNC_PROBLEM = "drive_sync_problem"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"

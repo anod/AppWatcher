@@ -42,7 +42,7 @@ sealed interface CheckTokenResult {
 internal interface AccountAuthTokenProvider {
     fun getAuthToken(account: Account): String
     fun invalidateAuthToken(token: String)
-    fun isAccessible(account: Account): Boolean = true
+    fun isAccessible(account: Account): Boolean
 }
 
 private class AccountManagerAuthTokenProvider(private val accountManager: AccountManager) : AccountAuthTokenProvider {
@@ -228,7 +228,13 @@ class AuthTokenBlocking private constructor(private val tokenProvider: AccountAu
             } catch (e: AuthenticatorException) {
                 // Authenticator errors are also transient (e.g. a Play services bind failure);
                 // only an account missing from the app's visible accounts needs a new selection.
-                if (!tokenProvider.isAccessible(account)) {
+                // A failed visibility check must not hide the original error.
+                val accessible = try {
+                    tokenProvider.isAccessible(account)
+                } catch (_: RuntimeException) {
+                    true
+                }
+                if (!accessible) {
                     throw AccountInaccessibleException(e)
                 }
                 throw e

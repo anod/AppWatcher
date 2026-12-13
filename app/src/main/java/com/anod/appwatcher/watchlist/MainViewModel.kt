@@ -66,6 +66,7 @@ sealed interface MainViewEvent {
     class NavigateToTag(val tag: Tag) : MainViewEvent
     class NotificationPermissionResult(val enabled: Boolean) : MainViewEvent
     data object OnResume : MainViewEvent
+    data object Refresh : MainViewEvent
     class DrawerState(val isOpen: Boolean) : MainViewEvent
 }
 
@@ -77,6 +78,7 @@ sealed interface MainViewAction {
     data class ChooseAccount(val currentAccount: Account?) : MainViewAction
     class NavigateTo(val id: DrawerItem.Id) : MainViewAction
     data object RequestNotificationPermission : MainViewAction
+    data object Refresh : MainViewAction
     class NavigateToTag(val tag: Tag) : MainViewAction
     class DrawerState(val isOpen: Boolean) : MainViewAction
 }
@@ -97,7 +99,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
-    private var accountSelectionRequested = false
+    private var promptedSignInRequestId = 0
 
     init {
         viewState = MainViewState(
@@ -179,6 +181,11 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             MainViewEvent.ChooseAccount -> emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
             is MainViewEvent.NotificationPermissionResult -> onNotificationResult(event.enabled)
             is MainViewEvent.OnResume -> onResume()
+            MainViewEvent.Refresh -> if (prefs.isAccountSignInRequired) {
+                requestAccountSelection()
+            } else {
+                emitAction(MainViewAction.Refresh)
+            }
             is MainViewEvent.DrawerState -> {
                 viewState = viewState.copy(isDrawerOpen = event.isOpen)
                 emitAction(MainViewAction.DrawerState(isOpen = event.isOpen))
@@ -190,8 +197,8 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         if (viewState.account != prefs.account) {
             viewState = viewState.copy(account = prefs.account)
         }
-        // Sync may have lost account access while this screen stayed in memory.
-        if (prefs.isAccountSignInRequired && !accountSelectionRequested) {
+        // Sync may have lost account access while this screen stayed in memory; prompt once per occurrence.
+        if (prefs.isAccountSignInRequired && prefs.accountSignInRequestId != promptedSignInRequestId) {
             requestAccountSelection()
         }
         initAccount()
@@ -250,7 +257,6 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             try {
                 val authAccount = initializer.initialize(account, userInitiated)
                 pendingAccountInitialization = null
-                accountSelectionRequested = false
                 viewState = viewState.copy(account = authAccount, accountInitializedRetries = 0)
                 if (collectReports) {
                     FirebaseCrashlytics.getInstance().setUserId(Hash.sha256(account.name).encoded)
@@ -283,6 +289,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 if (userInitiated) {
                     // Re-opening the chooser for the account just picked would loop.
                     pendingAccountInitialization = null
+                    promptedSignInRequestId = prefs.accountSignInRequestId
                     viewState = viewState.copy(account = prefs.account, accountInitializedRetries = 0)
                     showAccountErrorToast("")
                 } else {
@@ -306,7 +313,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private fun requestAccountSelection() {
         pendingAccountInitialization = null
-        accountSelectionRequested = true
+        promptedSignInRequestId = prefs.accountSignInRequestId
         viewState = viewState.copy(
             account = prefs.account,
             accountInitializedRetries = 0

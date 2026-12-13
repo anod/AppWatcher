@@ -87,10 +87,10 @@ class UpdateCheck(
     private val uploadDateParserCache: UploadDateParserCache,
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
+    private val driveSyncProblems: DriveSyncProblems,
     private val koin: Koin,
     private val timeouts: SyncTimeouts
 ) {
-    private val driveSyncProblems = DriveSyncProblems(context, notificationManager, preferences)
 
     /**
      * Caps active sync time after acquiring the session. WorkManager cancellation also interrupts
@@ -218,8 +218,8 @@ class UpdateCheck(
             return@withContext -1
         }
 
-        if (preferences.isAccountSignInRequired) {
-            AppLog.w("Account requires sign in, skipping sync until it is selected again", "UpdateCheck")
+        if (!manualSync && preferences.isAccountSignInRequired) {
+            AppLog.w("Account requires sign in, skipping scheduled sync until it is accessible again", "UpdateCheck")
             saveFailedSchedule(schedule, Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
             return@withContext -1
         }
@@ -879,7 +879,7 @@ class UpdateCheck(
                 val worker = koin.get<GDriveSync> { parametersOf(googleAccount) }
                 worker.doSync()
                 pref.lastDriveSyncTime = System.currentTimeMillis()
-                driveSyncProblems.resolved()
+                driveSyncProblems.clear()
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
                     AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")

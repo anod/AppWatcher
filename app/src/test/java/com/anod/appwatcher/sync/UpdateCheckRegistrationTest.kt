@@ -20,6 +20,7 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
@@ -166,6 +167,7 @@ class UpdateCheckRegistrationTest {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            DriveSyncProblems(ApplicationContext(context), notificationManager, preferences),
             koin.koin,
             timeouts
         )
@@ -437,6 +439,21 @@ class UpdateCheckRegistrationTest {
         assertFalse(preferences.isAccountSignInRequired)
         assertEquals(0, updateCheck.perform(Data.EMPTY) { null })
         assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().first().result)
+    }
+
+    @Test
+    fun manualSyncResumesOnceAccountIsAccessibleAgain() = runBlocking {
+        preferences.account = preferences.account!!.copy(gfsId = "existing-id")
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        val manual = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
+
+        assertEquals(-1, updateCheck.perform(Data.EMPTY) { null })
+        assertEquals("Scheduled sync must not request a token", 1L, tokenRequested.count)
+
+        assertEquals(0, updateCheck.perform(manual) { null })
+        assertFalse(preferences.isAccountSignInRequired)
+        assertEquals(Schedule.STATUS_SUCCESS, database.schedules().load().first().first().result)
+        assertTrue(reportedErrors.isEmpty())
     }
 
     @Test

@@ -52,9 +52,11 @@ class DriveSyncProblems(
         return true
     }
 
-    fun resolved() {
+    /** Forgets the last problem and dismisses its notification, e.g. after a successful sync or a backup toggle. */
+    fun clear() {
         if (preferences.driveSyncProblem != null) {
             preferences.driveSyncProblem = null
+            notificationManager.cancel(SyncNotification.GMS_NOTIFICATION_ID)
         }
     }
 

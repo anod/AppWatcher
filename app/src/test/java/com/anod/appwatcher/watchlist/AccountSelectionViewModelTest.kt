@@ -31,6 +31,7 @@ import info.anodsplace.notification.NotificationManager
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.reflect.KClass
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -306,6 +307,35 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun resumeRequestsAccountSelectionAgainForEachNewLossOfAccess() = runBlocking {
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        val reopened = MainViewModel()
+        viewModelStore.put("reopened", reopened)
+        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+        reopened.handleEvent(MainViewEvent.SetAccount(AccountSelectionResult.Canceled))
+        reopened.handleEvent(MainViewEvent.OnResume)
+        assertEquals("A canceled chooser must not reopen", null, awaitAccountSelectionRequest(reopened, timeoutMillis = 500))
+
+        // Access returns (e.g. via a manual sync) and is lost again by a later sync.
+        assertTrue(preferences.saveAccountSignInRequired(false))
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        reopened.handleEvent(MainViewEvent.OnResume)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+    }
+
+    @Test
+    fun refreshRequestsAccountSelectionWhileSignInIsRequired() = runBlocking {
+        viewModel.handleEvent(MainViewEvent.Refresh)
+        assertEquals(MainViewAction.Refresh, awaitAction(viewModel, MainViewAction.Refresh::class))
+
+        assertTrue(preferences.saveAccountSignInRequired(true))
+        viewModel.handleEvent(MainViewEvent.Refresh)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+    }
+
+    @Test
     fun startupInitializationOfInaccessibleAccountRequestsSelectionAndKeepsRegistration() = runBlocking {
         tokenProvider.inaccessibleAccount = firstAccount
         viewModel.handleEvent(MainViewEvent.OnResume)
@@ -370,9 +400,15 @@ class AccountSelectionViewModelTest {
     private suspend fun awaitAccountSelectionRequest(
         mainViewModel: MainViewModel,
         timeoutMillis: Long = 5_000
-    ): MainViewAction.ChooseAccount? = coroutineScope {
+    ): MainViewAction.ChooseAccount? = awaitAction(mainViewModel, MainViewAction.ChooseAccount::class, timeoutMillis)
+
+    private suspend fun <T : MainViewAction> awaitAction(
+        mainViewModel: MainViewModel,
+        type: KClass<T>,
+        timeoutMillis: Long = 5_000
+    ): T? = coroutineScope {
         val request = async(Dispatchers.Unconfined) {
-            mainViewModel.viewActions.filterIsInstance<MainViewAction.ChooseAccount>().first()
+            mainViewModel.viewActions.filterIsInstance(type).first()
         }
         withTimeoutOrNull(timeoutMillis) {
             while (!request.isCompleted) {

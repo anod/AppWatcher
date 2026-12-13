@@ -182,6 +182,7 @@ class GDriveFailureTest {
         val prefs = Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet()))
         prefs.lastDriveSyncTime = 123L
         val notifiedIds = mutableListOf<Int>()
+        val cancelledIds = mutableListOf<Int>()
         val reportedErrors = mutableListOf<Throwable>()
         val previousListener = AppLog.instance.listener
         AppLog.instance.listener = object : AppLog.Listener {
@@ -199,8 +200,13 @@ class GDriveFailureTest {
                         override fun notify(notificationId: Int, notification: android.app.Notification) {
                             notifiedIds.add(notificationId)
                         }
+
+                        override fun cancel(notificationId: Int) {
+                            cancelledIds.add(notificationId)
+                        }
                     }
                 }
+                single { DriveSyncProblems(ApplicationContext(context), get(), get()) }
                 factory { upload() }
             })
         }
@@ -214,10 +220,12 @@ class GDriveFailureTest {
             assertDeletionRecords()
             assertEquals("Full Drive must be notified once", listOf(SyncNotification.GMS_NOTIFICATION_ID), notifiedIds)
             assertTrue("Full Drive must not be reported: $reportedErrors", reportedErrors.isEmpty())
+            assertTrue(cancelledIds.isEmpty())
 
             BackupTransportShadow.quotaExceeded = false
             assertEquals(ListenableWorker.Result.success(), TestListenableWorkerBuilder<UploadService>(context).build().doWork())
             assertEquals(null, prefs.driveSyncProblem)
+            assertEquals("Recovered backup must dismiss the notification", listOf(SyncNotification.GMS_NOTIFICATION_ID), cancelledIds)
         } finally {
             AppLog.instance.listener = previousListener
             stopKoin()

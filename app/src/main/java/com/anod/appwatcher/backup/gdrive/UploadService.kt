@@ -14,7 +14,6 @@ import androidx.work.WorkerParameters
 import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.utils.prefs
 import info.anodsplace.applog.AppLog
-import info.anodsplace.context.ApplicationContext
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import org.koin.core.component.KoinComponent
@@ -63,7 +62,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         }
 
         val worker = get<GDriveUpload> { parametersOf(googleAccount) }
-        val driveSyncProblems = DriveSyncProblems(ApplicationContext(applicationContext), get(), prefs)
+        val driveSyncProblems = get<DriveSyncProblems>()
         try {
             worker.doUploadInBackground()
         } catch (e: CancellationException) {
@@ -90,7 +89,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         }
 
         prefs.lastDriveSyncTime = System.currentTimeMillis()
-        driveSyncProblems.resolved()
+        driveSyncProblems.clear()
         return Result.success()
     }
 }
