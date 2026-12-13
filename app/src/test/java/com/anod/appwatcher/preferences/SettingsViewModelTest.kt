@@ -605,19 +605,19 @@ class SettingsViewModelTest {
     }
 
     @Test
-    @Config(shadows = [DriveAccountSelectionClientShadow::class], instrumentedPackages = ["com.google.android.gms.auth.api.signin"])
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
     fun syncNowWithAMissingAccountRequestsSelectionInsteadOfReusingIt() {
         assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
     }
 
     @Test
-    @Config(shadows = [DriveAccountSelectionClientShadow::class], instrumentedPackages = ["com.google.android.gms.auth.api.signin"])
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
     fun enablingBackupWithAMissingAccountDoesNotSilentlySignIn() {
         assertAccountSelection(SettingsViewEvent.GDriveSyncToggle(true))
     }
 
     @Test
-    @Config(shadows = [DriveAccountSelectionClientShadow::class], instrumentedPackages = ["com.google.android.gms.auth.api.signin"])
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
     fun failedSessionResetKeepsBackupPausedAndDoesNotOpenTheAccountPicker() {
         DriveAccountSelectionClientShadow.signOutResult = TaskCompletionSource()
         DriveAccountSelectionClientShadow.calls.clear()
