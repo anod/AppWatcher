@@ -2,11 +2,12 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.content.Intent
-import androidx.core.util.Pair
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.api.client.googleapis.extensions.android.gms.auth.UserRecoverableAuthIOException
 import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.client.http.InputStreamContent
+import com.google.api.client.http.javanet.ConnectionFactory
+import com.google.api.client.http.javanet.DefaultConnectionFactory
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.api.client.json.gson.GsonFactory
 import com.google.api.services.drive.Drive
@@ -14,10 +15,18 @@ import com.google.api.services.drive.model.File
 import com.google.api.services.drive.model.FileList
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 
 sealed class GDriveSpace(val name: String) {
     object Drive : GDriveSpace("drive")
@@ -25,15 +34,9 @@ sealed class GDriveSpace(val name: String) {
     object Photos : GDriveSpace("photos")
 }
 
-class DriveService(private val service: Drive) {
-    constructor(credential: HttpRequestInitializer, appName: String)
-        : this(createService(credential, appName))
+class DriveService(private val credential: HttpRequestInitializer, private val appName: String) {
 
     companion object {
-        private fun createService(credential: HttpRequestInitializer, appName: String): Drive = Drive.Builder(NetHttpTransport(), GsonFactory.getDefaultInstance(), credential)
-            .setApplicationName(appName)
-            .build()
-
         fun extractUserRecoverableException(e: Exception): UserRecoverableAuthException? = if (e is UserRecoverableAuthIOException) {
             e.cause
         } else {
@@ -44,42 +47,61 @@ class DriveService(private val service: Drive) {
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     /**
+     * Runs one blocking Drive call on the service thread. Socket I/O, JSON parsing and gzip decoding
+     * ignore interrupts, so cancelling the call also disconnects the connections it opened. The call
+     * then fails with an IOException, which is reported as the cancellation that caused it.
+     */
+    private suspend fun <T> execute(request: (Drive) -> T): T {
+        val connections = CallConnections(DefaultConnectionFactory())
+        val drive = Drive.Builder(NetHttpTransport.Builder().setConnectionFactory(connections).build(), GsonFactory.getDefaultInstance(), credential)
+            .setApplicationName(appName)
+            .build()
+        return try {
+            coroutineScope {
+                val call = async(dispatcher) { runInterruptible { request(drive) } }
+                try {
+                    call.await()
+                } catch (e: CancellationException) {
+                    connections.abort()
+                    throw e
+                }
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        }
+    }
+
+    /**
      * Creates a text file in the user's My Drive folder and returns its file ID.
      */
-    suspend fun createFile(name: String, mimeType: String, space: GDriveSpace): String = withContext(dispatcher) {
+    suspend fun createFile(name: String, mimeType: String, space: GDriveSpace): String = execute { drive ->
         val metadata = File()
 //                .setSpaces(listOf(space.name))
             .setParents(listOf(space.name))
             .setMimeType(mimeType)
             .setName(name)
-        val googleFile = service.files().create(metadata).execute()
+        val googleFile = drive.files().create(metadata).execute()
             ?: throw IOException("Null result when requesting file creation.")
-        return@withContext googleFile.id
+        googleFile.id
     }
 
     /**
-     * Opens the file identified by `fileId` and returns a [Pair] of its name and
-     * contents.
+     * Copies the contents of the file identified by `fileId` to [outputStream].
      */
-    suspend fun readFile(fileId: String, outputStream: OutputStream) = withContext(dispatcher) {
-        service.files()[fileId].executeMediaAsInputStream().use { inputStream ->
-            inputStream.bufferedReader().use { reader ->
-                val writer = outputStream.bufferedWriter()
-                val buffer = CharArray(8192)
-                var n: Int
-                while (reader.read(buffer).also { n = it } != -1) {
-                    writer.write(buffer, 0, n)
-                }
-                writer.flush()
-            }
+    suspend fun readFile(fileId: String, outputStream: OutputStream) = execute { drive ->
+        val writer = outputStream.bufferedWriter()
+        drive.files()[fileId].executeMediaAsInputStream().bufferedReader().use {
+            it.copyTo(writer)
+            writer.flush()
         }
     }
 
     /**
      * Updates the file identified by `fileId` with the given `name` and `content`.
      */
-    suspend fun saveFile(fileId: String, contentType: String, content: InputStream): Any? = withContext(dispatcher) {
-        service.files()
+    suspend fun saveFile(fileId: String, contentType: String, content: InputStream): Any? = execute { drive ->
+        drive.files()
             .update(fileId, File(), InputStreamContent(contentType, content))
             .execute()
     }
@@ -98,9 +120,9 @@ class DriveService(private val service: Drive) {
         mimeType: String,
         name: String,
         space: GDriveSpace
-    ): FileList = withContext(dispatcher) {
+    ): FileList = execute { drive ->
         val query = "mimeType = '$mimeType' and name = '$name'"
-        return@withContext service
+        drive
             .files()
             .list()
             .setOrderBy(orderBy)
@@ -150,4 +172,24 @@ class DriveService(private val service: Drive) {
 //            Pair.create<String?, String?>(name, content)
 //        })
 //    }
+}
+
+/** Connections opened by one Drive call, so cancelling the call can disconnect them. */
+private class CallConnections(private val delegate: ConnectionFactory) : ConnectionFactory {
+    private val open = mutableListOf<HttpURLConnection>()
+    private var aborted = false
+
+    override fun openConnection(url: URL): HttpURLConnection = synchronized(this) {
+        if (aborted) throw InterruptedIOException("Drive call was cancelled")
+        delegate.openConnection(url).also { open += it }
+    }
+
+    /** Disconnecting fails the call's blocked reads and writes, and the call can't open new connections. */
+    fun abort() {
+        val opened = synchronized(this) {
+            aborted = true
+            open.toList()
+        }
+        opened.forEach { it.disconnect() }
+    }
 }
