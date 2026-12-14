@@ -19,6 +19,7 @@ import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.DfeApi
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.net.NetworkConnectivity
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -70,7 +71,8 @@ internal class UpdateCheckHarness(val context: Context) {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
-            koin.koin
+            koin.koin,
+            6.minutes
         )
     }
 
