@@ -94,6 +94,12 @@ data class SearchViewState(
     val authenticated: Boolean = false,
     val searchStatus: SearchStatus = SearchStatus.Add
 ) {
+    val acceptsPlayAccount: Boolean
+        get() = when (input) {
+            is SearchInput.Edit, is SearchInput.PlayStore -> searchStatus !is SearchStatus.GitHubDialog
+            is SearchInput.GitHub, is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> false
+        }
+
     val searchQuery: String
         get() = when (input) {
             is SearchInput.Edit -> input.text
@@ -144,22 +150,17 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 if (isRepositoryInput(text)) {
                     onSearchRequest(SearchInput.GitHub(text))
                 } else {
-                    pendingPlayQuery = null
-                    showGitHubDialog(GitHubDialogState.Entry("", ""))
+                    beginSearch(viewState.input, SearchStatus.GitHubDialog(GitHubDialogState.Entry("", "")))
                 }
             }
             is SearchViewEvent.SearchGitHub -> onSearchRequest(SearchInput.GitHub(event.query))
             SearchViewEvent.DismissGitHub -> onSearchRequest(SearchInput.Edit(viewState.searchQuery))
-            SearchViewEvent.OnResume -> when (viewState.input) {
-                is SearchInput.Edit, is SearchInput.PlayStore -> if (viewState.searchStatus !is SearchStatus.GitHubDialog) {
-                    resumeAccountInitialization()
-                }
-                is SearchInput.GitHub, is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> Unit
-            }
+            SearchViewEvent.OnResume -> if (viewState.acceptsPlayAccount) resumeAccountInitialization()
             is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
             is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
             is SearchViewEvent.SearchPlayStore -> onSearchRequest(SearchInput.explicitPlay(event.query))
             is SearchViewEvent.SetAccount -> {
+                if (!viewState.acceptsPlayAccount) return
                 if (event.result is AccountSelectionResult.Error) {
                     pendingPlayQuery = null
                     onAccountSelectError(event.result.errorMessage)
@@ -194,10 +195,18 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         }
     }
 
-    private fun onSearchRequest(input: SearchInput) {
+    private fun beginSearch(input: SearchInput, status: SearchStatus) {
         searchJob?.cancel()
         pendingPlayQuery = null
-        viewState = viewState.copy(input = input, searchStatus = SearchStatus.Add)
+        viewState = viewState.copy(input = input, searchStatus = status)
+        if (!viewState.acceptsPlayAccount) {
+            accountInitializationJob?.cancel()
+            pendingAccountInitialization = null
+        }
+    }
+
+    private fun onSearchRequest(input: SearchInput) {
+        beginSearch(input, SearchStatus.Add)
         when (input) {
             is SearchInput.Edit -> Unit
             is SearchInput.PlayStore -> searchPlayStore(input)
@@ -379,6 +388,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         accountInitializationJob = viewModelScope.launch {
             try {
                 accountInitializer.initialize(account, userInitiated)
+                currentCoroutineContext().ensureActive()
                 pendingAccountInitialization = null
                 viewState = viewState.copy(authenticated = true)
                 pendingPlayQuery?.let { query ->

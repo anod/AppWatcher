@@ -400,6 +400,38 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun openingGitHubImportCancelsThePendingPlaySearch() = runBlocking {
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        search.handleEvent(SearchViewEvent.OnSearchEnter("example app"))
+        awaitFirstToken()
+
+        search.handleEvent(SearchViewEvent.OpenGitHub)
+        assertTrue(tokenProvider.firstInterrupted.await(2, TimeUnit.SECONDS))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(SearchStatus.GitHubDialog(GitHubDialogState.Entry("", "")), search.viewState.searchStatus)
+        search.handleEvent(SearchViewEvent.DismissGitHub)
+        assertEquals("example app", search.viewState.searchQuery)
+    }
+
+    @Test
+    fun submittingGitHubCancelsAccountInitializationAndIgnoresLatePickerResults() = runBlocking {
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        selectSearchAccount(search, firstAccount)
+        awaitFirstToken()
+
+        search.handleEvent(SearchViewEvent.OnSearchEnter("Owner/Repo"))
+        assertTrue(tokenProvider.firstInterrupted.await(2, TimeUnit.SECONDS))
+        selectSearchAccount(search, secondAccount)
+        search.handleEvent(SearchViewEvent.OnResume)
+        search.awaitSearch()
+        assertTrue(search.viewState.searchStatus is SearchStatus.GitHubResult)
+        assertEquals(firstAccount, preferences.account?.name)
+        assertEquals(listOf(firstAccount), tokenProvider.requestedAccounts)
+    }
+
+    @Test
     fun editingDuringPlaySignInDoesNotSubmitTheNewInput() = runBlocking {
         preferences.account = null
         val search = SearchViewModel(SearchViewState())
@@ -589,6 +621,7 @@ class AccountSelectionViewModelTest {
 
     private class BlockingTokenProvider(private val blockedAccount: String) : AccountAuthTokenProvider {
         val firstRequested = CountDownLatch(1)
+        val firstInterrupted = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
         val requestedAccounts = CopyOnWriteArrayList<String>()
         var requireInteraction = false
@@ -599,7 +632,12 @@ class AccountSelectionViewModelTest {
             if (account.name == blockedAccount && !blocked) {
                 blocked = true
                 firstRequested.countDown()
-                check(releaseFirst.await(5, TimeUnit.SECONDS))
+                try {
+                    check(releaseFirst.await(5, TimeUnit.SECONDS))
+                } catch (e: InterruptedException) {
+                    firstInterrupted.countDown()
+                    throw e
+                }
             }
             if (requireInteraction) throw AuthTokenStartIntent(Intent())
             return "token-${account.name}"

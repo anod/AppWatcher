@@ -319,11 +319,12 @@ class UpdateCheck internal constructor(
 
     private fun finishSync(outcome: SyncOutcome) {
         val schedule = outcome.schedule
+        val playAccountRequired = schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT || schedule.result == Schedule.STATUS_FAILED_NO_TOKEN
         context.sendBroadcast(Intent(SYNC_STOP).apply {
             `package` = context.actual.packageName
             if (outcome.updateCount >= 0) putExtra(EXTRA_UPDATES_COUNT, outcome.updateCount)
             putExtra(EXTRA_GITHUB_FAILED, outcome.gitHubFailed)
-            putExtra(EXTRA_PLAY_ACCOUNT_REQUIRED, schedule.reason == Schedule.REASON_MANUAL && schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT)
+            putExtra(EXTRA_PLAY_ACCOUNT_REQUIRED, schedule.reason == Schedule.REASON_MANUAL && playAccountRequired)
         })
     }
 

@@ -2,11 +2,13 @@ package com.anod.appwatcher.sync
 
 import android.accounts.Account
 import android.content.Context
+import android.content.Intent
 import androidx.room.Room
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
@@ -46,6 +48,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
         modules(module { single<DfeApi> { dfeApi } })
     }
     val preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
+    var requireInteraction = false
     val updateCheck: UpdateCheck
 
     init {
@@ -59,7 +62,11 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
     fun createUpdateCheck(syncTimeout: Duration): UpdateCheck {
         val deviceRegistrationNotification = DeviceRegistrationNotification(ApplicationContext(context), notifications)
         val tokenProvider = object : AccountAuthTokenProvider {
-            override fun getAuthToken(account: Account) = "token"
+            override fun getAuthToken(account: Account): String {
+                if (requireInteraction) throw AuthTokenStartIntent(Intent())
+                return "token"
+            }
+
             override fun invalidateAuthToken(token: String) = Unit
         }
         return UpdateCheck(

@@ -353,6 +353,23 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun mixedRefreshReportsExpiredPlayAuthorizationOnlyForManualChecks() = runBlocking {
+        harness.gitHub.add(repo)
+        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        AppListTable.Queries.insert(play, db)
+        harness.requireInteraction = true
+        assertEquals(-1, harness.updateCheck.perform(Data.EMPTY))
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+
+        releases = listOf(stable.copy(tag = "v2"), stable)
+        assertEquals(1, harness.updateCheck.perform(manual))
+        assertEquals(Schedule.STATUS_FAILED_NO_TOKEN, db.schedules().load().first().first().result)
+        assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(0, harness.dfeApi.bulkDetailsCalls)
+        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+    }
+
+    @Test
     fun replacementNotificationIncludesOnlyUnreadReleasesPassingTheOriginalFilters() = runBlocking {
         harness.preferences.isNotifyNoChanges = false
         harness.gitHub.add(repo)
