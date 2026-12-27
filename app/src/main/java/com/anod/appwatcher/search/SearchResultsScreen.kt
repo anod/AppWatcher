@@ -3,19 +3,33 @@ package com.anod.appwatcher.search
 import android.accounts.Account
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.RssFeed
+import androidx.compose.material.icons.filled.Shop2
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -30,7 +44,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
@@ -50,7 +68,10 @@ import com.anod.appwatcher.accounts.AccountSelectionDialogData
 import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.compose.SearchTopBar
+import com.anod.appwatcher.compose.SearchTopBarEvent
+import com.anod.appwatcher.compose.SearchTopBarState
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.github.isRepositoryInput
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
@@ -99,20 +120,27 @@ fun SearchResultsScreenScene(
     ) {
         SearchResultsScreen(
             screenState = screenState,
-            pagingDataFlow = { viewModel.pagingData },
+            pagingDataFlow = viewModel::pagingData,
             onEvent = viewModel::handleEvent,
             viewActions = viewModel.viewActions,
             onShowAccountDialog = { accountSelectionRequest.launch(it) },
             navigateBack = navigateBack,
             navigateTo = navigateTo
         )
+        screenState.gitHubDialog?.let { dialog ->
+            GitHubDialog(
+                initialState = dialog,
+                onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissGitHub) },
+                onSuccess = navigateBack
+            )
+        }
     }
 }
 
 @Composable
 fun SearchResultsScreen(
     screenState: SearchViewState,
-    pagingDataFlow: () -> Flow<PagingData<ListItem>>,
+    pagingDataFlow: (String) -> Flow<PagingData<ListItem>>,
     onEvent: (SearchViewEvent) -> Unit,
     viewActions: Flow<ScreenCommonAction>,
     onShowAccountDialog: (account: Account?) -> Unit = { },
@@ -122,6 +150,21 @@ fun SearchResultsScreen(
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val submit = {
+        focusManager.clearFocus()
+        onEvent(SearchViewEvent.OnSearchEnter(screenState.searchQuery))
+    }
+    val playSearch: () -> Unit = {
+        if (screenState.searchQuery.isBlank()) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        } else {
+            submit()
+        }
+    }
 
     Scaffold(
         snackbarHost = {
@@ -132,14 +175,27 @@ fun SearchResultsScreen(
         },
         topBar = {
             SearchTopBar(
-                title = stringResource(id = R.string.search),
-                showSearch = true,
-                hideSearchOnNavigation = false,
-                onValueChange = { onEvent(SearchViewEvent.SearchQueryChange(query = it)) },
-                onSearchSubmit = { onEvent(SearchViewEvent.OnSearchEnter(it)) },
-                initialSearchFocus = !screenState.initiateSearch,
-                searchQuery = screenState.searchQuery,
-                onNavigation = { onEvent(SearchViewEvent.OnBackPressed) }
+                state = SearchTopBarState(
+                    title = stringResource(R.string.add_apps),
+                    showSearch = true,
+                    initialSearchFocus = !screenState.initiateSearch,
+                    searchQuery = screenState.searchQuery
+                ),
+                searchFocusRequester = focusRequester,
+                actions = {
+                    if (screenState.searchQuery.isNotBlank()) {
+                        IconButton(onClick = submit) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = stringResource(R.string.add_submit))
+                        }
+                    }
+                },
+                onEvent = { event ->
+                    when (event) {
+                        is SearchTopBarEvent.SearchChange -> onEvent(SearchViewEvent.SearchQueryChange(event.value))
+                        SearchTopBarEvent.SearchSubmit, SearchTopBarEvent.SearchAction -> submit()
+                        SearchTopBarEvent.NavigationAction -> onEvent(SearchViewEvent.OnBackPressed)
+                    }
+                }
             )
         },
         contentWindowInsets = WindowInsets.statusBars
@@ -160,16 +216,16 @@ fun SearchResultsScreen(
                 }
                 is SearchStatus.Error -> RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) })
                 is SearchStatus.NoNetwork -> RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) })
-                is SearchStatus.NoResults -> EmptyResult(query = searchStatus.query)
+                SearchStatus.Add -> AddSources(screenState.searchQuery, playSearch, onEvent)
                 is SearchStatus.SearchList -> {
-                    val pagingData = remember(searchStatus.query, searchStatus.generation) { pagingDataFlow() }
+                    val pagingData = remember(searchStatus.query, searchStatus.generation) { pagingDataFlow(searchStatus.query) }
                     val items = pagingData.collectAsLazyPagingItems()
                     val isError = items.loadState.source.refresh is LoadState.Error
                     val isEmpty = (items.loadState.source.refresh is LoadState.NotLoading && items.itemCount < 1)
                     if (isError) {
                         RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) }, fillMaxSize = true)
                     } else if (isEmpty) {
-                        EmptyResult(query = searchStatus.query)
+                        AddSources(screenState.searchQuery, playSearch, onEvent, noResults = true)
                     } else {
                         SearchResultsPage(items = items, onEvent = onEvent, appIconLoader = appIconLoader)
                     }
@@ -212,17 +268,53 @@ fun SearchResultsScreen(
 }
 
 @Composable
-fun EmptyResult(query: String) {
-    Box(
+private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (SearchViewEvent) -> Unit, noResults: Boolean = false) {
+    val focusManager = LocalFocusManager.current
+    Column(
         modifier = Modifier
+            .widthIn(max = 520.dp)
             .fillMaxSize()
-            .padding(start = 32.dp, end = 32.dp),
-        contentAlignment = Alignment.Center
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(stringResource(R.string.add_apps), style = MaterialTheme.typography.headlineSmall)
         Text(
-            text = if (query.isNotEmpty()) stringResource(R.string.no_result_found, query) else stringResource(R.string.search_for_app),
-            textAlign = TextAlign.Center
+            text = if (noResults) stringResource(R.string.no_result_found, query) else stringResource(R.string.add_sources_hint),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(bottom = 8.dp)
         )
+        SourceButton(
+            icon = Icons.Default.Shop2,
+            title = stringResource(R.string.add_play_store),
+            hint = stringResource(R.string.add_play_hint),
+            enabled = !isRepositoryInput(query.trim()),
+            onClick = onPlaySearch
+        )
+        SourceButton(Icons.Default.RssFeed, stringResource(R.string.add_github), stringResource(R.string.add_github_hint)) {
+            focusManager.clearFocus()
+            onEvent(SearchViewEvent.OpenGitHub)
+        }
+    }
+}
+
+@Composable
+private fun SourceButton(icon: ImageVector, title: String, hint: String, enabled: Boolean = true, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Icon(icon, contentDescription = null)
+        Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(hint, style = MaterialTheme.typography.bodySmall)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
     }
 }
 
@@ -317,7 +409,7 @@ private fun EmptyStatePreview() {
     )
     AppTheme {
         SearchResultsScreen(
-            screenState = SearchViewState(searchStatus = SearchStatus.NoResults(query = "")),
+            screenState = SearchViewState(),
             pagingDataFlow = { flowOf() },
             onEvent = { },
             viewActions = flowOf(),

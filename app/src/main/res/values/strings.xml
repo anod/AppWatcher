@@ -136,6 +136,12 @@
     <string name="tags">Tags</string>
     <string name="no_apps_with_this_tag">No apps with this tag</string>
     <string name="add_apps">Add apps</string>
+    <string name="add_sources_hint">Search by name or paste a link above. You can also choose a source.</string>
+    <string name="add_submit">Submit name or link</string>
+    <string name="add_play_store">Play Store</string>
+    <string name="add_play_hint">App name, package ID or Play Store link</string>
+    <string name="add_github">GitHub</string>
+    <string name="add_github_hint">Owner/repo, Atom feed or Obtainium import</string>
     <string name="tag_name">Tag name</string>
     <string name="save">Save</string>
     <string name="delete">Delete</string>

@@ -9,6 +9,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.anod.appwatcher.BuildConfig
+import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AuthAccount
@@ -172,6 +173,52 @@ class AccountSelectionViewModelTest {
         selectAccount(secondAccount)
         awaitAccount(secondAccount)
         assertEquals(secondAccount, preferences.account?.name)
+    }
+
+    @Test
+    fun addRoutesPlayLinksAndResetsPackageLookupForKeywords() = runBlocking {
+        preferences.account = null
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        for (input in listOf("https://play.google.com/store/apps/details?hl=en&id=org.example", "market://details?id=org.example", "org.example", "example app")) {
+            search.handleEvent(SearchViewEvent.OnSearchEnter(input))
+            val exact = input != "example app"
+            assertEquals(if (exact) "org.example" else input, search.viewState.searchQuery)
+            assertEquals(exact, search.viewState.isPackageSearch)
+        }
+    }
+
+    @Test
+    fun editingDuringPlaySignInDoesNotSubmitTheNewInput() = runBlocking {
+        preferences.account = null
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        search.handleEvent(SearchViewEvent.OnSearchEnter("example app"))
+        selectSearchAccount(search, firstAccount)
+        awaitFirstToken()
+        search.handleEvent(SearchViewEvent.SearchQueryChange("Other/Repo"))
+        tokenProvider.releaseFirst.countDown()
+        awaitSearchAccount(search, firstAccount, timeoutMillis = 10_000)
+        assertEquals(null, search.viewState.gitHubDialog)
+        assertEquals("Other/Repo", search.viewState.searchQuery)
+    }
+
+    @Test
+    fun invalidObtainiumInputOpensValidationWithoutSendingConfigurationToPlay() = runBlocking {
+        preferences.account = null
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        search.handleEvent(SearchViewEvent.OnSearchEnter("""{"apps":[{"url":"unsupported"}]}"""))
+        withTimeout(5_000) {
+            while (search.viewState.gitHubDialog == null) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(context.getString(R.string.github_invalid), search.viewState.gitHubDialog?.message)
+        assertEquals("", search.viewState.searchQuery)
+        assertTrue(tokenProvider.requestedAccounts.isEmpty())
     }
 
     @Test

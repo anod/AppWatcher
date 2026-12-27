@@ -148,14 +148,16 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
 
     private fun createInitialBackstack(): Array<NavKey> {
         val extras = intent?.extras ?: bundleOf()
+        extras.getString(EXTRA_GITHUB_REPOSITORIES)?.let { repositories ->
+            return arrayOf(SceneNavKey.Main, SceneNavKey.Search(keyword = repositories, initiateSearch = true, isShareSource = true))
+        }
         if (extras.containsKey(EXTRA_SEARCH_KEYWORD)) {
-            intent!!.extras!!.remove(EXTRA_SEARCH_KEYWORD)
             return arrayOf(SceneNavKey.Search(
-                keyword = intent?.getStringExtra(EXTRA_SEARCH_KEYWORD) ?: "",
-                focus = intent?.getBooleanExtra(EXTRA_SEARCH_FOCUS, false) ?: false,
-                initiateSearch = intent?.getBooleanExtra(EXTRA_SEARCH_EXACT, false) ?: false,
-                isPackageSearch = intent?.getBooleanExtra(EXTRA_SEARCH_PACKAGE, false) ?: false,
-                isShareSource = intent?.getBooleanExtra(EXTRA_SEARCH_SHARE, false) ?: false,
+                keyword = extras.getString(EXTRA_SEARCH_KEYWORD).orEmpty(),
+                focus = extras.getBoolean(EXTRA_SEARCH_FOCUS),
+                initiateSearch = extras.getBoolean(EXTRA_SEARCH_EXACT),
+                isPackageSearch = extras.getBoolean(EXTRA_SEARCH_PACKAGE),
+                isShareSource = extras.getBoolean(EXTRA_SEARCH_SHARE),
             ))
         }
         if (extras.containsKey(EXTRA_LIST_TAG_ID)) {
@@ -204,7 +206,6 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
         ) {
             MainScreenScene(
                 prefs = prefs,
-                sharedRepositories = intent?.getStringExtra(EXTRA_GITHUB_REPOSITORIES),
                 navigateBack = { backStack.navigateBackOrFinish() },
                 navigateTo = { backStack.add(it) }
             )

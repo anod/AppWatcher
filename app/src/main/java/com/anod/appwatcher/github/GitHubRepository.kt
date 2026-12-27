@@ -40,14 +40,18 @@ internal val App.gitHubReleaseUrl: String?
 
 internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int)
 
-internal fun sharedRepositories(text: String): String? {
-    val obtainium = text.startsWith("obtainium://") || text.startsWith(OBTAINIUM_REDIRECT)
-    if (!obtainium && !text.startsWith("https://github.com/", ignoreCase = true)) return null
-    val repositories = parseRepositories(text).repositories
-    // Never pass a raw Obtainium configuration to Play search, even for unsupported sources.
-    if (!obtainium && repositories.isEmpty()) return null
-    return repositories.joinToString("\n") { it.name }
-}
+// Recognize even malformed exports and links before they can reach Play search.
+internal fun isRepositoryInput(text: String): Boolean =
+    text.startsWith("{") || text.startsWith("[") || text.lineSequence().any {
+        val line = it.trim()
+        line.startsWith("obtainium:", ignoreCase = true) ||
+            line.startsWith("https://apps.obtainium.imranr.dev/", ignoreCase = true) ||
+            line.startsWith("https://github.com/", ignoreCase = true) ||
+            GitHubRepository.parse(line) != null
+    }
+
+internal fun sharedRepositories(text: String): String? =
+    if (isRepositoryInput(text)) parseRepositories(text).repositories.joinToString("\n") { it.name } else null
 
 private const val OBTAINIUM_REDIRECT = "https://apps.obtainium.imranr.dev/redirect?r="
 

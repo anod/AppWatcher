@@ -1,11 +1,19 @@
 package com.anod.appwatcher
 
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Before
 import org.junit.Rule
@@ -41,13 +49,39 @@ class SearchSurfacesUiTest {
     }
 
     @Test
+    fun addSupportsSourceButtonsAndRepositoryPaste(): Unit = with(support) {
+        openDrawerItem(text(R.string.navdrawer_item_add), fromEnd = false)
+        waitForText(text(R.string.add_play_store))
+        compose.onNodeWithText(text(R.string.add_github)).performClick()
+        waitForText(text(R.string.github_import))
+        compose.onNodeWithText(text(android.R.string.cancel)).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+
+        val field = compose.onNode(hasSetTextAction())
+        compose.onNodeWithText(text(R.string.add_play_store)).performClick()
+        field.assertIsFocused()
+        field.performTextReplacement("https://github.com/Owner/Project/releases.atom")
+        compose.onNodeWithText(text(R.string.add_play_store)).assertIsNotEnabled()
+        field.performImeAction()
+        waitForText(text(R.string.github_add))
+        compose.onNode(hasSetTextAction() and hasText("Owner/Project") and hasAnyAncestor(isDialog())).assertExists()
+        compose.onNodeWithText(text(android.R.string.cancel)).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+
+        field.performTextReplacement("""{"apps":[{"url":"https://github.com/Other/Repo"}]}""")
+        compose.onNodeWithContentDescription(text(R.string.add_submit)).performClick()
+        waitForText("Other/Repo")
+        assertTextExists(text(R.string.github_import))
+    }
+
+    @Test
     fun searchSurfaces_composeMeasureAndAcceptInput(): Unit = with(support) {
         typeIntoTextField(query = "gmail", surface = "watch list")
         returnToWatchList()
 
-        // The market search opens with its field already visible, the rest reveal it on demand.
+        // Add opens with its field already visible, the rest reveal it on demand.
         listOf(
-            R.string.navdrawer_item_add to "market search",
+            R.string.navdrawer_item_add to "add apps",
             R.string.installed to "installed",
             R.string.navdrawer_item_wishlist to "wishlist",
             R.string.navdrawer_item_purchases to "purchases"
@@ -57,7 +91,6 @@ class SearchSurfacesUiTest {
             returnToWatchList()
         }
 
-        // The tag dialog is the app's only other TextField call site, and the only labelled one.
         openDrawerItem(text(R.string.menu_add), fromEnd = true)
         typeIntoTextField(query = "games", surface = "edit tag dialog")
     }
