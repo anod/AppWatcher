@@ -221,8 +221,10 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncToggle(checked: Boolean) {
-        prefs.isDriveSyncEnabled = checked
-        driveSyncProblems.clear()
+        if (prefs.isDriveSyncEnabled != checked) {
+            prefs.isDriveSyncEnabled = checked
+            driveSyncProblems.clear()
+        }
         if (checked) {
             viewState = viewState.copy(
                 isProgressVisible = true,

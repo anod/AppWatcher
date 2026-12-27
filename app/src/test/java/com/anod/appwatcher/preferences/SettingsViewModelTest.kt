@@ -561,6 +561,9 @@ class SettingsViewModelTest {
     @Test
     @Config(shadows = [DriveAccountSelectionClientShadow::class, ShadowSupportedPlayServices::class])
     fun cancellingAccountSelectionKeepsBackupPausedAndTheSelectionActionEnabled() {
+        preferences.isDriveSyncEnabled = true
+        val problems = GlobalContext.get().get<DriveSyncProblems>()
+        problems.handle(IOException("AccountNotPresent"), "test", checkNotNull(problems.syncGeneration("test")))
         assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
         assertTrue(viewModel.viewStates.value.isProgressVisible)
         actions.clear()
@@ -572,6 +575,9 @@ class SettingsViewModelTest {
         assertTrue(item("drive-sync-now").enabled)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
         assertTrue(actions.isEmpty())
+        assertEquals(null, problems.syncGeneration("test"))
+        assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.posted.map { it.first })
+        assertTrue(notifications.cancelled.isEmpty())
     }
 
     @Test
