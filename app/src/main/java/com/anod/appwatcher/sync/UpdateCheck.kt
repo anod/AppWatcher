@@ -30,7 +30,6 @@ import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.preserveCachedMetadata
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.github.GitHubWatchList
-import com.anod.appwatcher.github.isGitHub
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.PackageStateCache
@@ -284,7 +283,7 @@ class UpdateCheck(
         verboseDiagnostics: Boolean
     ): SyncResult {
         val sortId = preferences.sortIndex
-        val apps = AppListTable.Queries.loadAppList(false, sortId, database.apps())
+        val apps = AppListTable.Queries.loadPlaySyncList(sortId, database.apps())
         if (apps.isEmpty) {
             apps.close()
             AppLog.i("Sync finished: no apps", "UpdateCheck")
@@ -293,8 +292,8 @@ class UpdateCheck(
 
         val localAppChunks = try {
             apps.chunked(BULK_SIZE) { list ->
-                list.filterNot { it.app.isGitHub }.associateBy { it.app.packageName }
-            }.filterNot { it.isEmpty() }
+                list.associateBy { it.app.packageName }
+            }
         } finally {
             apps.close()
         }

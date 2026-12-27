@@ -16,7 +16,7 @@ internal val App.isGitHub: Boolean get() = appId.startsWith(GITHUB_PREFIX)
 internal class GitHubRepository private constructor(val name: String) {
     val id = GITHUB_PREFIX + name.lowercase()
     val releasesUrl = "https://github.com/$name/releases"
-    val feedUrl = "$releasesUrl.atom"
+    val feedUrl = "https://github.com/${name.lowercase()}/releases.atom"
 
     fun releaseUrl(tag: String): String = if (tag.isEmpty()) releasesUrl else "$releasesUrl/tag/${Uri.encode(tag)}"
 

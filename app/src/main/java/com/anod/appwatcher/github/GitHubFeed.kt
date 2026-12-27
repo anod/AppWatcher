@@ -8,6 +8,7 @@ import java.time.format.DateTimeParseException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
@@ -19,8 +20,8 @@ internal fun interface GitHubFeed {
     suspend fun load(repository: GitHubRepository): List<GitHubRelease>
 }
 
-internal class AtomGitHubFeed(client: OkHttpClient) : GitHubFeed {
-    private val http = client.newBuilder().followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
+internal class AtomGitHubFeed(client: OkHttpClient, cache: Cache) : GitHubFeed {
+    private val http = client.newBuilder().cache(cache).followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
 
     override suspend fun load(repository: GitHubRepository): List<GitHubRelease> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(repository.feedUrl).header("Accept", "application/atom+xml").build()

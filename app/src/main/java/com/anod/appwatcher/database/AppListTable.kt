@@ -123,7 +123,7 @@ interface AppListTable {
             "${TableColumns.APP_ID} == ${ChangelogTable.TableColumns.APP_ID} " +
             "AND ${TableColumns.VERSION_NUMBER} == ${ChangelogTable.TableColumns.VERSION_CODE} " +
             "WHERE " +
-            "CASE :includeDeleted WHEN 0 THEN ${Columns.STATUS} != ${App.STATUS_DELETED} ELSE ${Columns.STATUS} >= ${App.STATUS_NORMAL} END " +
+            "${Columns.STATUS} != ${App.STATUS_DELETED} AND ${TableColumns.APP_ID} NOT GLOB '$GITHUB_PREFIX*' " +
             "ORDER BY " +
             "CASE WHEN :sortId = 0 THEN ${Columns.TITLE} COLLATE NOCASE END ASC, " +
             "CASE WHEN :sortId = 1 THEN ${Columns.TITLE} COLLATE NOCASE END DESC, " +
@@ -131,7 +131,7 @@ interface AppListTable {
             "CASE WHEN :sortId = 3 THEN ${Columns.UPLOAD_TIMESTAMP} END DESC, " +
             "$TABLE.${BaseColumns._ID} ASC "
     )
-    fun loadAppList(includeDeleted: Boolean, sortId: Int, recentTime: Long): Cursor
+    fun loadPlaySyncList(sortId: Int, recentTime: Long): Cursor
 
     @Query(
         "SELECT COUNT(${BaseColumns._ID}) " +
@@ -217,8 +217,8 @@ interface AppListTable {
             return@withContext AppListCursor(cursor)
         }
 
-        suspend fun loadAppList(includeDeleted: Boolean, sortId: Int, table: AppListTable): AppListItemCursor = withContext(Dispatchers.IO) {
-            val cursor = table.loadAppList(includeDeleted, sortId, recentTime)
+        suspend fun loadPlaySyncList(sortId: Int, table: AppListTable): AppListItemCursor = withContext(Dispatchers.IO) {
+            val cursor = table.loadPlaySyncList(sortId, recentTime)
             return@withContext AppListItemCursor(cursor)
         }
 

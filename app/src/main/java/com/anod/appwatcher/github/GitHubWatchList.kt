@@ -14,6 +14,9 @@ import java.io.IOException
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 internal class GitHubWatchList(private val database: AppsDatabase, private val feed: GitHubFeed) {
     data class Result(val updates: List<UpdatedApp>, val unavailable: Int)
@@ -53,40 +56,53 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
     suspend fun refresh(apps: List<App>, lastUpdatesViewed: Boolean): Result {
         val updates = mutableListOf<UpdatedApp>()
         var unavailable = 0
-        for (app in apps) {
-            val releases = try {
-                val repo = GitHubRepository.parse(app.appId.removePrefix(GITHUB_PREFIX)) ?: throw IOException("Invalid repository")
-                feed.load(repo)
-            } catch (e: IOException) {
-                AppLog.w("Cannot refresh GitHub feed for row ${app.rowId}: ${e.javaClass.simpleName}", "UpdateCheck")
-                unavailable++
-                continue
+        // Bound both concurrent requests and the number of parsed feeds held before a commit.
+        for (batch in apps.chunked(FEED_BATCH_SIZE)) {
+            val results = coroutineScope {
+                batch.map { app -> async { loadReleases(app) } }.awaitAll()
             }
+            unavailable += results.count { it == null }
+            if (results.all { it == null }) continue
             database.withTransaction {
-                // A user can unwatch or restore a backup while the request is in flight.
-                if (database.apps().loadAppRow(app.rowId) != app) return@withTransaction
-                val latest = database.changelog().latest(app.appId)
-                val baseline = releases.indexOfFirst { it.tag == app.versionName }
-                // Watchlist backups include the last tag but not necessarily its release notes.
-                if (baseline >= 0 && (latest?.versionName != app.versionName || latest.versionCode != app.versionNumber)) {
-                    database.changelog().deleteForApp(app.appId)
-                    val restored = releases.drop(baseline).take(app.versionNumber)
-                    saveChanges(app, restored, app.versionNumber - restored.size)
-                }
-                val unseen = newReleases(app, releases, baseline)
-                if (unseen.isNotEmpty()) {
-                    val updated = save(app, unseen, initial = false)
-                    val notes = unseen.first().notes
-                    updates.add(
-                        UpdatedApp(updated, notes, installedVersionCode = 0, installedEnabled = false, isNewUpdate = true)
-                            .copy(noNewDetails = notes.compareLettersAndDigits(latest?.details))
-                    )
-                } else if (lastUpdatesViewed && app.status == App.STATUS_UPDATED) {
-                    database.apps().clearUpdateStatus(app.rowId)
+                batch.forEachIndexed { index, app ->
+                    val releases = results[index] ?: return@forEachIndexed
+                    applyReleases(app, releases, lastUpdatesViewed)?.let(updates::add)
                 }
             }
         }
         return Result(updates, unavailable)
+    }
+
+    private suspend fun loadReleases(app: App): List<GitHubRelease>? = try {
+        val repo = GitHubRepository.parse(app.appId.removePrefix(GITHUB_PREFIX)) ?: throw IOException("Invalid repository")
+        feed.load(repo)
+    } catch (e: IOException) {
+        AppLog.w("Cannot refresh GitHub feed for row ${app.rowId}: ${e.javaClass.simpleName}", "UpdateCheck")
+        null
+    }
+
+    private suspend fun applyReleases(app: App, releases: List<GitHubRelease>, lastUpdatesViewed: Boolean): UpdatedApp? {
+        // A user can unwatch or restore a backup while the request is in flight.
+        if (database.apps().loadAppRow(app.rowId) != app) return null
+        val latest = database.changelog().latest(app.appId)
+        val baseline = releases.indexOfFirst { it.tag == app.versionName }
+        // Watchlist backups include the last tag but not necessarily its release notes.
+        if (baseline >= 0 && (latest?.versionName != app.versionName || latest.versionCode != app.versionNumber)) {
+            database.changelog().deleteForApp(app.appId)
+            val restored = releases.drop(baseline).take(app.versionNumber)
+            saveChanges(app, restored, app.versionNumber - restored.size)
+        }
+        val unseen = newReleases(app, releases, baseline)
+        if (unseen.isEmpty()) {
+            if (lastUpdatesViewed && app.status == App.STATUS_UPDATED) {
+                database.apps().clearUpdateStatus(app.rowId)
+            }
+            return null
+        }
+        val updated = save(app, unseen, initial = false)
+        val notes = unseen.first().notes
+        return UpdatedApp(updated, notes, installedVersionCode = 0, installedEnabled = false, isNewUpdate = true)
+            .copy(noNewDetails = notes.compareLettersAndDigits(latest?.details))
     }
 
     private val date = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault())
@@ -122,5 +138,9 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         )
         check(database.apps().update(updated) == 1)
         return updated
+    }
+
+    private companion object {
+        const val FEED_BATCH_SIZE = 4
     }
 }

@@ -41,6 +41,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import org.koin.core.module.Module
 import org.koin.core.module.dsl.bind
@@ -77,7 +78,10 @@ fun createAppModule(): Module = module {
     singleOf(::UploadServiceContentObserver)
     // Bounds a whole call so a stalled connection cannot keep a background sync waiting indefinitely.
     single { OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build() }
-    single<GitHubFeed> { AtomGitHubFeed(get()) }
+    single<GitHubFeed> {
+        val cache = Cache(get<Context>().cacheDir.resolve("github-feeds"), 32L * 1024 * 1024)
+        AtomGitHubFeed(get(), cache)
+    }
     singleOf(::GitHubWatchList)
     singleOf(::RealAppIconLoader) {
         bind<AppIconLoader>()

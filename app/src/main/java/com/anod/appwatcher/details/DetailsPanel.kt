@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DividerDefaults
@@ -704,15 +705,16 @@ private fun ChangelogItem(change: AppChange, onEvent: (DetailsEvent) -> Unit) {
 
 @Composable
 private fun ChangelogItemHeader(change: AppChange) {
+    val isGitHub = change.appId.startsWith(GITHUB_PREFIX)
     Row(modifier = Modifier.fillMaxWidth()) {
-        StoreVersionSignIcon(
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .size(16.dp)
-                .padding(end = 4.dp)
-        )
+        val iconModifier = Modifier.size(16.dp).padding(end = 4.dp)
+        if (isGitHub) {
+            Icon(Icons.Default.RssFeed, contentDescription = null, modifier = iconModifier, tint = MaterialTheme.colorScheme.primary)
+        } else {
+            StoreVersionSignIcon(tint = MaterialTheme.colorScheme.primary, modifier = iconModifier)
+        }
         Text(
-            text = if (change.appId.startsWith(GITHUB_PREFIX)) change.versionName else "${change.versionName} (${change.versionCode})",
+            text = if (isGitHub) change.versionName else "${change.versionName} (${change.versionCode})",
             modifier = Modifier.weight(1f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

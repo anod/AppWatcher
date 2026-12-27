@@ -30,6 +30,8 @@ URL, or its `releases.atom` URL, one per line. The first check saves the current
 without notifying you. Manual refresh and scheduled checks then follow new tags in GitHub's
 release feed, including prereleases. Open a watchlist entry for release notes and a link to
 GitHub. Tracking is by repository, not installed package; App Watcher does not install APKs.
+Refresh checks up to four feeds at a time and uses GitHub's HTTP cache validators to avoid
+downloading unchanged feeds again while cached.
 
 Share a GitHub or Obtainium link to App Watcher, paste it, or use **Choose Obtainium JSON**
 to preview and add repositories from an export (`apps` array or legacy list). Only GitHub
