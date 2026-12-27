@@ -391,6 +391,23 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun resumeWhileStartupInitializationLosesAccessOpensOneChooser() = runBlocking {
+        tokenProvider.inaccessibleAccount = firstAccount
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        // Step the main thread until the loss commits, before initialization resumes to handle it.
+        val mainLooper = Shadows.shadowOf(Looper.getMainLooper())
+        withTimeout(5_000) {
+            while (!preferences.isAccountSignInRequired) {
+                if (mainLooper.isIdle) delay(1) else mainLooper.runOneTask()
+            }
+        }
+        viewModel.handleEvent(MainViewEvent.OnResume)
+
+        assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+        assertEquals("One loss opens one chooser", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
+    }
+
+    @Test
     fun selectingStillInaccessibleAccountDoesNotReopenChooser() = runBlocking {
         tokenProvider.inaccessibleAccount = firstAccount
         assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))

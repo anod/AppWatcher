@@ -201,7 +201,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             viewState = viewState.copy(account = prefs.account)
         }
         // Sync may have lost account access while this screen stayed in memory; prompt once per loss.
-        if (prefs.isAccountSignInRequired && prefs.accountSignInLoss != promptedSignInLoss) {
+        if (prefs.isAccountSignInRequired && !isCurrentLossPrompted) {
             requestAccountSelection()
         }
         initAccount()
@@ -295,7 +295,8 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                     markSignInPrompted()
                     viewState = viewState.copy(account = prefs.account, accountInitializedRetries = 0)
                     showAccountErrorToast("")
-                } else {
+                } else if (!isCurrentLossPrompted) {
+                    // A resume may already have prompted for this loss while initialization was finishing.
                     requestAccountSelection()
                 }
             } catch (_: AccountSessionBusyException) {
@@ -331,6 +332,9 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             promptedSignInLoss = prefs.accountSignInLoss
         }
     }
+
+    private val isCurrentLossPrompted: Boolean
+        get() = prefs.isAccountSignInRequired && prefs.accountSignInLoss == promptedSignInLoss
 
     private suspend fun scheduleRefresh() {
         SyncScheduler(context)
