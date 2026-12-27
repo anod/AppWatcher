@@ -13,6 +13,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.anod.appwatcher.BuildConfig
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
+import com.anod.appwatcher.accounts.AccountSelectionDialogData
 import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
@@ -225,6 +226,34 @@ class AccountSelectionViewModelTest {
             assertEquals(if (exact) "org.example" else input, search.viewState.searchQuery)
             assertEquals(exact, search.viewState.input is SearchInput.PlayStore.Package)
         }
+    }
+
+    @Test
+    fun playSearchRequestsSignInAndResumesTheQuery() = runBlocking {
+        preferences.account = null
+        tokenProvider.releaseFirst.countDown()
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        assertEquals(SearchStatus.Add, search.viewState.searchStatus)
+        val action = async { search.viewActions.first() }
+
+        search.handleEvent(SearchViewEvent.SearchPlayStore("example app"))
+        withTimeout(5_000) {
+            while (!action.isCompleted) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertTrue((action.await() as ScreenCommonAction.ShowDialog).data is AccountSelectionDialogData)
+        selectSearchAccount(search, firstAccount)
+        awaitSearchAccount(search, firstAccount, timeoutMillis = 10_000)
+        withTimeout(5_000) {
+            while (search.viewState.searchStatus !is SearchStatus.SearchList) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertEquals("example app", (search.viewState.searchStatus as SearchStatus.SearchList).query)
     }
 
     @Test

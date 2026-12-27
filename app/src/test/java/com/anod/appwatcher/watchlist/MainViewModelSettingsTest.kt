@@ -148,7 +148,7 @@ class MainViewModelSettingsTest {
     private fun toasts() = actions.filterIsInstance<MainViewAction.ShowToast>()
 
     @Test
-    fun mixedWatchlistStillRequestsAPlayAccountAndSchedulesGitHubChecks() {
+    fun signedOutMixedWatchlistSchedulesGitHubChecksWithoutRequestingAnAccount() {
         preferences.account = null
         preferences.updatesFrequency = 3600
         runBlocking {
@@ -159,7 +159,29 @@ class MainViewModelSettingsTest {
         start()
 
         awaitScheduledSync()
-        awaitUntil("a Play account prompt") { actions.any { it is MainViewAction.ChooseAccount } }
+        idle()
+        assertTrue(actions.none { it is MainViewAction.ChooseAccount })
+    }
+
+    @Test
+    fun firstLaunchDoesNotRequestAnAccountUntilExplicitlySelected() {
+        preferences.account = null
+        start()
+        send(MainViewEvent.OnResume)
+
+        assertTrue(actions.none { it is MainViewAction.ChooseAccount || it is MainViewAction.ShowToast })
+
+        send(MainViewEvent.ChooseAccount)
+        awaitUntil("the requested account picker") { actions.any { it is MainViewAction.ChooseAccount } }
+        assertEquals(1, actions.filterIsInstance<MainViewAction.ChooseAccount>().size)
+    }
+
+    @Test
+    fun savedAccountStillRequestsDeviceRegistration() {
+        preferences.account = AuthAccount("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE, "", "", "")
+        start()
+
+        awaitUntil("the device registration prompt") { actions.any { it is MainViewAction.ChooseAccount } }
     }
 
     @Test

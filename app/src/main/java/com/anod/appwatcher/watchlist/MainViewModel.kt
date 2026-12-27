@@ -142,14 +142,14 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 }
         }
 
-        if (viewState.account == null || prefs.isDeviceRegistrationRequired) {
+        if (viewState.account == null) {
             viewModelScope.launch {
-                if (viewState.account == null && database.apps().hasGitHubApps()) {
+                if (database.apps().hasGitHubApps()) {
                     if (prefs.useAutoSync) scheduleRefresh()
-                    if (!database.apps().hasPlayStoreApps()) return@launch
                 }
-                requestDeviceRegistration()
             }
+        } else if (prefs.isDeviceRegistrationRequired) {
+            requestDeviceRegistration()
         }
     }
 
