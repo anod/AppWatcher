@@ -315,6 +315,25 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun canceledDrawerChooserAfterLostAccessDoesNotReopenOnResume() = runBlocking {
+        preferences.versionCode = 0
+        tokenProvider.releaseFirst.countDown()
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        awaitFirstToken()
+        awaitUpgradeCheck()
+
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
+        viewModel.handleEvent(MainViewEvent.ChooseAccount)
+        assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+        viewModel.handleEvent(MainViewEvent.SetAccount(AccountSelectionResult.Canceled))
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        assertEquals("Resume must not open a second chooser", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
+
+        viewModel.handleEvent(MainViewEvent.ChooseAccount)
+        assertEquals("The drawer must still open the chooser", firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+    }
+
+    @Test
     fun refreshRequestsAccountSelectionWhileSignInIsRequired() = runBlocking {
         viewModel.handleEvent(MainViewEvent.Refresh)
         assertEquals(MainViewAction.Refresh, awaitAction(viewModel, MainViewAction.Refresh::class))

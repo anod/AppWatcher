@@ -178,7 +178,13 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             }
 
             is MainViewEvent.NavigateToTag -> emitAction(MainViewAction.NavigateToTag(tag = event.tag))
-            MainViewEvent.ChooseAccount -> emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
+            MainViewEvent.ChooseAccount -> {
+                // An explicit chooser launch is the prompt for the current loss of access.
+                if (prefs.isAccountSignInRequired) {
+                    signInPrompted = true
+                }
+                emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
+            }
             is MainViewEvent.NotificationPermissionResult -> onNotificationResult(event.enabled)
             is MainViewEvent.OnResume -> onResume()
             MainViewEvent.Refresh -> if (prefs.isAccountSignInRequired) {
