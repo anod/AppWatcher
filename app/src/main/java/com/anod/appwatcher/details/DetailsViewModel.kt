@@ -29,6 +29,8 @@ import com.anod.appwatcher.database.entities.AppChange
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.database.entities.fillBlankMetadata
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.github.GITHUB_PREFIX
+import com.anod.appwatcher.github.isGitHub
 import com.anod.appwatcher.preferences.SelectedTheme
 import com.anod.appwatcher.tags.TagSnackbarAppInfo
 import com.anod.appwatcher.utils.AppIconLoader
@@ -111,6 +113,9 @@ data class DetailsState(
 
     val fetchedRemoteDocument: Boolean
         get() = document != null
+
+    val isGitHub: Boolean
+        get() = appId.startsWith(GITHUB_PREFIX)
 }
 
 @Immutable
@@ -168,7 +173,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
     val installedApps: InstalledApps = InstalledApps.PackageManager(packageManager)
 
     init {
-        val packageInfo = installedApps.packageInfo(app.packageName)
+        val packageInfo = if (app.isGitHub) InstalledApps.Info(0, "") else installedApps.packageInfo(app.packageName)
         viewState = DetailsState(
             appId = app.appId,
             rowId = app.rowId,
@@ -177,6 +182,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
             appIconState = if (app.iconUrl.isEmpty()) AppIconState.Default else AppIconState.Initial,
             title = app.title,
             isLocalApp = app.rowId == -1,
+            remoteCallFinished = app.isGitHub,
             packageInfo = packageInfo,
             isPackageEnabled = !packageInfo.isInstalled || packageManager.isPackageEnabled(app.packageName),
             isSystemInDarkTheme = isSystemInDarkTheme,
@@ -214,6 +220,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
         viewModelScope.launch {
             database.apps().observeApp(viewState.appId).collect { app ->
                 val previousIconUrl = viewState.app?.iconUrl
+                val previousVersion = viewState.app?.versionNumber
                 viewState = if (app == null && viewState.rowId == -1) {
                     AppLog.i("Show details for unwatched ${viewState.appId}", "DetailsView")
                     viewState.copy(
@@ -229,6 +236,9 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                 }
                 if (app != null && app.iconUrl.isNotEmpty() && app.iconUrl != previousIconUrl) {
                     loadAppIcon(app.iconUrl)
+                }
+                if (app != null && app.isGitHub && previousVersion != app.versionNumber) {
+                    loadChangelog()
                 }
             }
         }
@@ -272,6 +282,10 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                     viewModelScope.launch {
                         database.apps()
                             .updateStatus(rowId = viewState.rowId, App.STATUS_DELETED)
+                    }
+                } else if (viewState.isGitHub) {
+                    viewModelScope.launch {
+                        database.apps().updateStatus(viewState.rowId, App.STATUS_NORMAL)
                     }
                 } else {
                     watchApp()
@@ -350,6 +364,10 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
             }
 
             is DetailsEvent.OpenUrl -> {
+                if (viewState.isGitHub && event.url.toUri().scheme !in setOf("https", "http")) {
+                    emitAction(showToastAction(R.string.problem_occurred))
+                    return
+                }
                 emitAction(
                     action = startActivityAction(
                         Intent(
@@ -375,6 +393,10 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
             emptyList()
         }
 
+        if (viewState.isGitHub) {
+            viewState = viewState.copy(changelogState = ChangelogLoadState.Complete, changelogs = localChanges)
+            return
+        }
         val account = prefs.account?.toAndroidAccount()
         viewState = viewState.copy(
             changelogState = if (localChanges.isEmpty() || account == null) ChangelogLoadState.Initial else ChangelogLoadState.Complete,

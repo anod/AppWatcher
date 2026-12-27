@@ -12,6 +12,7 @@ App Watcher checks daily the list for updates in Play Store and will notify you 
 ## Features
 
 - Add an app from Play Market to watch list (Use Share)
+- Track public GitHub releases alongside Play Store apps
 - Manual and automatic updates
 - Quick shortcut to see what's new/changelog in app
 - Share application
@@ -21,6 +22,19 @@ App Watcher checks daily the list for updates in Play Store and will notify you 
 - Import from PLay Store watchlist
 
 [Google Play Store][1]
+
+## GitHub releases
+
+Open the drawer and choose **Add GitHub repository**. Enter `owner/repo`, a GitHub repository
+URL, or its `releases.atom` URL, one per line. The first check saves the current releases
+without notifying you. Manual refresh and scheduled checks then follow new tags in GitHub's
+release feed, including prereleases. Open a watchlist entry for release notes and a link to
+GitHub. Tracking is by repository, not installed package; App Watcher does not install APKs.
+
+Share a GitHub or Obtainium link to App Watcher, paste it, or use **Choose Obtainium JSON**
+to preview and add repositories from an export (`apps` array or legacy list). Only GitHub
+repository URLs are imported. Non-GitHub sources, credentials, APK choices, and version
+filters are not imported.
 
 ## Build
 

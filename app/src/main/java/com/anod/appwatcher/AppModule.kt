@@ -17,6 +17,9 @@ import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.diagnostics.DiagnosticRecorder
 import com.anod.appwatcher.diagnostics.WorkInfoSource
+import com.anod.appwatcher.github.AtomGitHubFeed
+import com.anod.appwatcher.github.GitHubFeed
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.utils.AppIconLoader
@@ -74,6 +77,8 @@ fun createAppModule(): Module = module {
     singleOf(::UploadServiceContentObserver)
     // Bounds a whole call so a stalled connection cannot keep a background sync waiting indefinitely.
     single { OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build() }
+    single<GitHubFeed> { AtomGitHubFeed(get()) }
+    singleOf(::GitHubWatchList)
     singleOf(::RealAppIconLoader) {
         bind<AppIconLoader>()
     }

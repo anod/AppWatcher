@@ -12,6 +12,8 @@ import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.github.GitHubFeed
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.utils.PackageStateCache
@@ -29,15 +31,19 @@ import org.koin.dsl.module
  * An [UpdateCheck] for a signed-in account that is not restricted to Wi-Fi, backed by an in-memory
  * database, a fake Play Store and a recording notification manager.
  */
-internal class UpdateCheckHarness(val context: Context) {
+internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHubFeed { error("Unexpected GitHub request") }) {
     val dfeApi = FakeDfeApi()
     val notifications = TestNotificationManager()
     val database: AppsDatabase = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java)
         .allowMainThreadQueries()
         .build()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
+    val gitHub = GitHubWatchList(database, feed)
     private val koin = koinApplication {
-        modules(module { single<DfeApi> { dfeApi } })
+        modules(module {
+            single<DfeApi> { dfeApi }
+            single { gitHub }
+        })
     }
     val preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
     val updateCheck: UpdateCheck

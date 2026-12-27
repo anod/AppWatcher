@@ -89,6 +89,18 @@
     </string-array>
 
     <string name="navdrawer_item_add">Add</string>
+    <string name="github_add">Add GitHub repository</string>
+    <string name="github_input">Repository or Obtainium link</string>
+    <string name="github_hint">Enter owner/repo or a public GitHub URL, one per line. Tracks all releases, including prereleases.</string>
+    <string name="github_import">Choose Obtainium JSON</string>
+    <string name="github_import_preview">Only GitHub repositories are imported. Skipped %1$d unsupported or duplicate entries.</string>
+    <string name="github_invalid">No valid GitHub repositories found.</string>
+    <string name="github_add_failed">Could not read the release feed. Check the repository and your connection.</string>
+    <string name="github_add_result">Added: %1$d. Already watched: %2$d. Failed or skipped: %3$d.</string>
+    <string name="github_refresh_failed">Some GitHub feeds could not be refreshed.</string>
+    <string name="github_no_releases">GitHub · No releases yet</string>
+    <string name="github_version">GitHub · %1$s</string>
+    <string name="github_open_release">Open release on GitHub</string>
     <string name="navdrawer_item_refresh">Update</string>
     <string name="navdrawer_item_settings">Settings</string>
 

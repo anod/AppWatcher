@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.anod.appwatcher.R
 import com.anod.appwatcher.compose.Amber800
 import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.github.isGitHub
 import info.anodsplace.framework.content.InstalledApps
 
 private fun formatVersionText(
@@ -54,6 +55,15 @@ internal fun calcAppItemState(
     var color = textColor
     var installed = false
     val text = when {
+        app.isGitHub -> {
+            if (app.status == App.STATUS_UPDATED || recentFlag) color = primaryColor
+            if (app.versionName.isBlank()) {
+                context.getString(R.string.github_no_releases)
+            } else {
+                context.getString(R.string.github_version, app.versionName)
+            }
+        }
+
         packageInfo.isInstalled && !isPackageEnabled -> {
             installed = true
             context.getString(

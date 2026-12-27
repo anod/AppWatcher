@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.UrlQuerySanitizer
 import android.os.Bundle
+import com.anod.appwatcher.github.sharedRepositories
 
 class ShareRecieverActivity : Activity() {
 
@@ -13,6 +14,13 @@ class ShareRecieverActivity : Activity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)
 
         val searchIntent = Intent(this, AppWatcherActivity::class.java)
+        val repositories = text?.trim()?.let(::sharedRepositories)
+        if (repositories != null) {
+            searchIntent.putExtra(AppWatcherActivity.EXTRA_GITHUB_REPOSITORIES, repositories)
+            startActivity(searchIntent)
+            finish()
+            return
+        }
         var fallback = true
         if (text != null && text.startsWith(URL_PLAYSTORE)) {
             val sanitizer = UrlQuerySanitizer(text)

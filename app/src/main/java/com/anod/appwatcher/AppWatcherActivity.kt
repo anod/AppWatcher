@@ -204,6 +204,7 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
         ) {
             MainScreenScene(
                 prefs = prefs,
+                sharedRepositories = intent?.getStringExtra(EXTRA_GITHUB_REPOSITORIES),
                 navigateBack = { backStack.navigateBackOrFinish() },
                 navigateTo = { backStack.add(it) }
             )
@@ -321,6 +322,7 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
         const val EXTRA_SEARCH_KEYWORD = "search.keyword"
         const val EXTRA_SEARCH_EXACT = "search.exact"
         const val EXTRA_SEARCH_SHARE = "search.share"
+        const val EXTRA_GITHUB_REPOSITORIES = "github.repositories"
         const val EXTRA_SEARCH_FOCUS = "search.focus"
         const val EXTRA_SEARCH_PACKAGE = "search.package"
 

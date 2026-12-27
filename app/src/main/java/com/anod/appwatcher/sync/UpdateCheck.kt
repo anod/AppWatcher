@@ -29,6 +29,8 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.preserveCachedMetadata
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.github.isGitHub
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.PackageStateCache
@@ -84,12 +86,13 @@ class UpdateCheck(
     private val koin: Koin
 ) {
 
-    class SyncResult(
-        val success: Boolean,
-        val updates: List<UpdatedApp>,
-        val checked: Int,
-        val unavailable: Int,
-        val failure: Throwable? = null
+    private class SyncResult(
+        val status: Int = Schedule.STATUS_SUCCESS,
+        val updates: List<UpdatedApp> = emptyList(),
+        val checked: Int = 0,
+        val unavailable: Int = 0,
+        val failure: Throwable? = null,
+        val stage: SyncFailureStage = SyncFailureStage.PLAY_STORE_UPDATE_CHECK
     )
 
     private data class PendingAppUpdate(
@@ -132,6 +135,7 @@ class UpdateCheck(
         internal const val MAX_CHUNK_ATTEMPTS = 3
         private const val CHUNK_RETRY_DELAY_MILLIS = 250L
         internal const val EXTRAS_MANUAL = "manual"
+        internal const val GITHUB_REFRESH_FAILED = -2
 
         const val SYNC_STOP = "com.anod.appwatcher.sync.start"
         const val SYNC_PROGRESS = "com.anod.appwatcher.sync.progress"
@@ -147,8 +151,8 @@ class UpdateCheck(
         AppLog.i("Perform ${if (manualSync) "manual" else "scheduled"} sync", "UpdateCheck")
         val schedule = Schedule(manualSync)
 
-        val account = preferences.account
-        if (account == null) {
+        val gitHubApps = database.apps().gitHubApps()
+        if (preferences.account == null && gitHubApps.isEmpty()) {
             AppLog.w("No active account, skipping sync...", "UpdateCheck")
             SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_FAILED_NO_ACCOUNT), database)
             return@withContext -1
@@ -172,15 +176,68 @@ class UpdateCheck(
         AppLog.i("Perform synchronization", "UpdateCheck")
 
         val lastUpdatesViewed = preferences.isLastUpdatesViewed
-        val syncResult = try {
+        val play = when {
+            gitHubApps.isNotEmpty() && gitHubApps.size == database.apps().count(false) -> SyncResult()
+            preferences.account == null -> SyncResult(Schedule.STATUS_FAILED_NO_ACCOUNT)
+            else -> checkPlayStore(schedule, manualSync, lastUpdatesViewed)
+        }
+        val github = if (gitHubApps.isNotEmpty()) {
+            if (schedule.id == -1L) startSync(schedule)
+            koin.get<GitHubWatchList>().refresh(gitHubApps, lastUpdatesViewed)
+        } else {
+            GitHubWatchList.Result(emptyList(), 0)
+        }
+        val updatedApps = play.updates + github.updates
+        val checked = play.checked + gitHubApps.size
+        val unavailable = play.unavailable + github.unavailable
+        val status = if (play.status == Schedule.STATUS_SUCCESS && github.unavailable > 0 && github.unavailable == checked) {
+            Schedule.STATUS_FAILED
+        } else {
+            play.status
+        }
+        val finished = schedule.finish(status, checked, updatedApps.size, unavailable)
+        SchedulesTable.Queries.save(finished, database)
+        if (play.failure != null) {
+            val failure = SyncFailureException(finished, play.stage, play.failure)
+            AppLog.e(checkNotNull(failure.message), "UpdateCheck", failure)
+        }
+        if (updatedApps.isNotEmpty() && updatedApps.first().uploadTime == 0L) {
+            AppLog.e("Cannot parse update upload date")
+        }
+
+        val now = System.currentTimeMillis()
+        if (status == Schedule.STATUS_SUCCESS) {
+            preferences.lastUpdateTime = now
+        }
+        if (!manualSync && updatedApps.any { it.isNewUpdate } && lastUpdatesViewed) {
+            preferences.isLastUpdatesViewed = false
+        }
+        if (status == Schedule.STATUS_SUCCESS || updatedApps.isNotEmpty()) {
+            notifyIfNeeded(manualSync, updatedApps, finished)
+        }
+        performMaintenance(manualSync, now)
+        AppLog.d("Finish::perform()")
+        when {
+            github.unavailable > 0 && manualSync -> GITHUB_REFRESH_FAILED
+            status != Schedule.STATUS_SUCCESS && updatedApps.isEmpty() -> -1
+            else -> updatedApps.size
+        }
+    }
+
+    private suspend fun startSync(schedule: Schedule) {
+        val startIntent = Intent(SYNC_PROGRESS).apply {
+            `package` = context.actual.packageName
+        }
+        context.sendBroadcast(startIntent)
+        SchedulesTable.Queries.save(schedule, database)
+    }
+
+    private suspend fun checkPlayStore(schedule: Schedule, manualSync: Boolean, lastUpdatesViewed: Boolean): SyncResult =
+        try {
             authAccount.refreshInSession()
             deviceRegistrationNotification.cancel()
-            val startIntent = Intent(SYNC_PROGRESS).apply {
-                `package` = context.actual.packageName
-            }
-            context.sendBroadcast(startIntent)
+            startSync(schedule)
             AppLog.d("Last update viewed: $lastUpdatesViewed")
-            SchedulesTable.Queries.save(schedule, database)
             val installedPackageStates = packageStates.reload(listOf("com.android.vending"))
             val playStoreVersion = installedPackageStates.stateFor("com.android.vending").packageInfo.versionCode
             AppLog.i(
@@ -202,64 +259,23 @@ class UpdateCheck(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                SyncResult(false, listOf(), 0, 0, e)
+                SyncResult(Schedule.STATUS_FAILED, failure = e)
             }
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
-            return@withContext finishFailedSync(schedule, Schedule.STATUS_FAILED_NO_TOKEN, manualSync)
+            SyncResult(Schedule.STATUS_FAILED_NO_TOKEN)
         } catch (e: AuthTokenUnavailableException) {
             AppLog.e("Cannot receive access token", e)
-            return@withContext finishFailedSync(schedule, Schedule.STATUS_FAILED_NO_TOKEN, manualSync)
+            SyncResult(Schedule.STATUS_FAILED_NO_TOKEN)
         } catch (_: DeviceRegistrationException) {
             AppLog.w("Device registration requires account confirmation, skipping sync", "UpdateCheck")
             deviceRegistrationNotification.show()
-            return@withContext finishFailedSync(schedule, Schedule.STATUS_SKIPPED_DEVICE_REGISTRATION, manualSync)
+            SyncResult(Schedule.STATUS_SKIPPED_DEVICE_REGISTRATION)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return@withContext finishFailedSyncWithDiagnostics(
-                schedule = schedule,
-                status = Schedule.STATUS_FAILED,
-                manualSync = manualSync,
-                stage = SyncFailureStage.SESSION_INITIALIZATION,
-                error = e
-            )
+            SyncResult(Schedule.STATUS_FAILED, failure = e, stage = SyncFailureStage.SESSION_INITIALIZATION)
         }
-
-        if (syncResult.success) {
-            SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SUCCESS, syncResult.checked, syncResult.updates.size, syncResult.unavailable), database)
-        } else {
-            return@withContext finishFailedSyncWithDiagnostics(
-                schedule = schedule,
-                status = Schedule.STATUS_FAILED,
-                manualSync = manualSync,
-                stage = SyncFailureStage.PLAY_STORE_UPDATE_CHECK,
-                error = checkNotNull(syncResult.failure)
-            )
-        }
-
-        val updatedApps: List<UpdatedApp> = syncResult.updates
-        if (updatedApps.isNotEmpty() && updatedApps.first().uploadTime == 0.toLong()) {
-            AppLog.e("Cannot parse update upload date")
-        }
-
-        val now = System.currentTimeMillis()
-        preferences.lastUpdateTime = now
-
-        if (!manualSync &&
-            updatedApps.isNotEmpty() &&
-            (updatedApps.firstOrNull { it.isNewUpdate } != null) &&
-            lastUpdatesViewed) {
-            preferences.isLastUpdatesViewed = false
-        }
-
-        notifyIfNeeded(manualSync, updatedApps, schedule)
-
-        performMaintenance(manualSync, now)
-
-        AppLog.d("Finish::perform()")
-        return@withContext updatedApps.size
-    }
 
     @Throws(RemoteException::class)
     private suspend fun doSync(
@@ -272,13 +288,13 @@ class UpdateCheck(
         if (apps.isEmpty) {
             apps.close()
             AppLog.i("Sync finished: no apps", "UpdateCheck")
-            return SyncResult(true, listOf(), 0, 0)
+            return SyncResult()
         }
 
         val localAppChunks = try {
             apps.chunked(BULK_SIZE) { list ->
-                list.associateBy { it.app.packageName }
-            }
+                list.filterNot { it.app.isGitHub }.associateBy { it.app.packageName }
+            }.filterNot { it.isEmpty() }
         } finally {
             apps.close()
         }
@@ -361,7 +377,7 @@ class UpdateCheck(
                 "updates=${updatedApps.size}, unavailable=$unavailable)",
             "UpdateCheck"
         )
-        return SyncResult(true, updatedApps, checked, unavailable)
+        return SyncResult(updates = updatedApps, checked = checked, unavailable = unavailable)
     }
 
     /**
@@ -439,39 +455,6 @@ class UpdateCheck(
                 dbApplied = null
             )
         }
-    }
-
-    private suspend fun finishFailedSync(
-        schedule: Schedule,
-        status: Int,
-        manualSync: Boolean
-    ): Int {
-        saveFailedSchedule(schedule, status)
-        return completeFailedSync(manualSync)
-    }
-
-    private suspend fun finishFailedSyncWithDiagnostics(
-        schedule: Schedule,
-        status: Int,
-        manualSync: Boolean,
-        stage: SyncFailureStage,
-        error: Throwable
-    ): Int {
-        val failedSchedule = saveFailedSchedule(schedule, status)
-        val failure = SyncFailureException(failedSchedule, stage, error)
-        AppLog.e(checkNotNull(failure.message), "UpdateCheck", failure)
-        return completeFailedSync(manualSync)
-    }
-
-    private suspend fun saveFailedSchedule(schedule: Schedule, status: Int): Schedule {
-        val failedSchedule = schedule.finish(status)
-        SchedulesTable.Queries.save(failedSchedule, database)
-        return failedSchedule
-    }
-
-    private suspend fun completeFailedSync(manualSync: Boolean): Int {
-        performMaintenance(manualSync, System.currentTimeMillis())
-        return -1
     }
 
     private suspend fun performMaintenance(manualSync: Boolean, now: Long) {

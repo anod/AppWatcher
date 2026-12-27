@@ -1,0 +1,172 @@
+package com.anod.appwatcher.github
+
+import android.app.Application
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import androidx.work.Data
+import com.anod.appwatcher.database.AppListTable
+import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.sync.UpdateCheck
+import com.anod.appwatcher.sync.UpdateCheckHarness
+import finsky.protos.Details
+import java.io.IOException
+import java.time.Instant
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class GitHubReleaseTest {
+    private val repo = requireNotNull(GitHubRepository.parse("Owner/Project"))
+    private val stable = GitHubRelease("v1", Instant.parse("2026-06-01T10:00:00Z"), "First")
+    private var releases = listOf(stable)
+    private var unavailable: String? = null
+    private val harness = UpdateCheckHarness(ApplicationProvider.getApplicationContext()) {
+        if (it.id == unavailable) throw IOException("Unavailable")
+        releases
+    }
+    private val db = harness.database
+    private val manual = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
+
+    @After
+    fun tearDown() {
+        harness.close()
+    }
+
+    @Test
+    fun obtainiumExportsAndShareLinksOnlySelectGitHubRepositories() {
+        val app = """{"id":"org.example","url":"https://github.com/Owner/Project","additionalSettings":"{}"}"""
+        val array = """[$app,{"url":"https://f-droid.org/packages/example"}]"""
+        val link = "obtainium://app/${Uri.encode(app)}"
+        assertEquals(repo.name, sharedRepositories("obtainium://apps/${Uri.encode(array)}"))
+        assertEquals(repo.name, sharedRepositories("obtainium://add?url=${Uri.encode("https://github.com/Owner/Project")}"))
+        assertEquals(repo.name, sharedRepositories("https://apps.obtainium.imranr.dev/redirect?r=$link"))
+        assertEquals(null, sharedRepositories("https://play.google.com/store/apps/details?id=example.app"))
+        for (input in listOf(array, """{"schemaVersion":2,"apps":$array}""", link, "https://apps.obtainium.imranr.dev/redirect?r=$link")) {
+            val parsed = parseRepositories(input)
+            assertEquals(repo.feedUrl, parsed.repositories.single().feedUrl)
+        }
+        val mixed = parseRepositories("Owner/Project\nhttps://github.com/owner/project/releases.atom\nhttps://github.com.example.org/a/b")
+        assertEquals(repo.id, mixed.repositories.single().id)
+        assertEquals(2, mixed.skipped)
+        assertTrue(parseRepositories("https://github.com/../repo\nhttps://github.com/user/../\n{invalid").repositories.isEmpty())
+    }
+
+    @Test
+    fun parserKeepsGitHubOrderAndDecodesHtmlWithoutTrustingEntryLinks() {
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Release notes</title>
+              <entry><id>tag:github.com,2008:Repository/123/v2-beta</id>
+                <updated>2026-06-01T10:00:00Z</updated><link href="https://other.invalid/"/>
+                <content type="html">&lt;p&gt;A &amp;amp; B&lt;/p&gt;</content></entry>
+              <entry><id>tag:github.com,2008:Repository/123/v1</id>
+                <updated>2026-06-02T10:00:00Z</updated></entry>
+            </feed>
+        """.trimIndent()
+        val feed = parseReleases(xml.byteInputStream())
+        assertEquals(listOf("v2-beta", "v1"), feed.map { it.tag })
+        assertEquals("<p>A &amp; B</p>", feed.first().notes)
+        assertThrows(IOException::class.java) { parseReleases("<html/>".byteInputStream()) }
+        assertThrows(IOException::class.java) { parseReleases("<!DOCTYPE feed>$xml".byteInputStream()) }
+        assertThrows(IOException::class.java) { parseReleases(xml.replace("2026-06-01", "invalid").byteInputStream()) }
+    }
+
+    @Test
+    fun firstFetchIsBaselineAndSubsequentReleasesAppearOnceWithoutPlayAccount() = runBlocking {
+        harness.preferences.account = null
+        assertTrue(harness.gitHub.add(repo))
+        assertFalse(harness.gitHub.add(requireNotNull(GitHubRepository.parse(repo.feedUrl.lowercase()))))
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
+        releases = listOf(stable.copy(tag = "v3-beta", notes = "Preview"), stable.copy(tag = "v2"), stable)
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
+        val item = AppListTable.Queries.loadAppList(0, "", db.apps()).first().single()
+        assertEquals(App.STATUS_UPDATED, item.app.status)
+        assertEquals("https://github.com/owner/project/releases/tag/v3-beta", item.app.gitHubReleaseUrl)
+        assertEquals("Preview", item.changeDetails)
+        assertEquals(listOf("v3-beta", "v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertEquals(1, harness.notifications.posted.size)
+        assertEquals(0, harness.dfeApi.uploadCalls)
+        harness.preferences.isLastUpdatesViewed = true
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
+    }
+
+    @Test
+    fun restoredWatchRebuildsNotesAndDoesNotAnnounceAnEditedOrRemovedTag() = runBlocking {
+        val newer = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
+        releases = listOf(newer, stable)
+        harness.gitHub.add(repo)
+        db.changelog().deleteForApp(repo.id)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(listOf("v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
+        val edited = stable.copy(updated = stable.updated.plusSeconds(20))
+        releases = listOf(edited, newer)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        releases = listOf(edited, stable.copy(tag = "v0"))
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
+    fun firstReleaseOfEmptyFeedIsAnnouncedAndUnwatchedRepositoriesAreSkipped() = runBlocking {
+        releases = emptyList()
+        harness.gitHub.add(repo)
+        releases = listOf(stable)
+        assertEquals(1, harness.updateCheck.perform(manual))
+        val row = db.apps().gitHubApps().single()
+        db.apps().updateStatus(row.rowId, App.STATUS_DELETED)
+        assertFalse(db.apps().hasGitHubApps())
+        releases = listOf(stable.copy(tag = "v2"), stable)
+        assertTrue(harness.gitHub.refresh(listOf(row), true).updates.isEmpty())
+        assertEquals(App.STATUS_DELETED, db.apps().loadApp(repo.id)?.status)
+        assertTrue(harness.gitHub.add(repo))
+        assertEquals(0, harness.updateCheck.perform(manual))
+    }
+
+    @Test
+    fun scheduledReleaseStillNotifiesWhenPlayIsSignedOut() = runBlocking {
+        harness.gitHub.add(repo)
+        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        AppListTable.Queries.insert(play, db)
+        harness.preferences.account = null
+        releases = listOf(stable.copy(tag = "v2", notes = "Second"), stable)
+        assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
+        val notification = harness.notifications.posted.single().second
+        assertTrue(notification.actions.none { it.title == harness.context.getString(com.anod.appwatcher.R.string.store) })
+        assertEquals(1, db.schedules().load().first().single().notified)
+        assertEquals(0, harness.dfeApi.bulkDetailsCalls)
+    }
+
+    @Test
+    fun mixedRefreshExcludesFeedsFromPlayAndDoesNotLoseOtherUpdatesOnFeedFailure() = runBlocking {
+        harness.gitHub.add(repo)
+        val other = requireNotNull(GitHubRepository.parse("owner/second"))
+        harness.gitHub.add(other)
+        val play = db.apps().gitHubApps().first().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        AppListTable.Queries.insert(play, db)
+        val sent = mutableListOf<String>()
+        harness.dfeApi.bulkDetailsResponse = { ids, _ ->
+            sent.addAll(ids.map { it.packageName })
+            Details.BulkDetailsResponse.getDefaultInstance()
+        }
+        unavailable = repo.id
+        releases = listOf(stable.copy(tag = "v2"), stable)
+        assertEquals(UpdateCheck.GITHUB_REFRESH_FAILED, harness.updateCheck.perform(manual))
+        assertEquals(listOf("example.app"), sent)
+        assertEquals("v1", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals("v2", db.apps().loadApp(other.id)?.versionName)
+        assertTrue(harness.notifications.posted.isEmpty())
+    }
+}

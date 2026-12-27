@@ -27,6 +27,7 @@ import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.sync.SyncScheduler
+import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.PackageChangedReceiver
 import com.anod.appwatcher.utils.PackageStateCache
@@ -314,8 +315,9 @@ class WatchListStateViewModel(
                 if (event.syncProgress.isRefreshing) {
                     emitAction(showToastAction(resId = R.string.refresh_scheduled))
                 } else {
-                    if (event.syncProgress.updatesCount == 0) {
-                        emitAction(showToastAction(resId = R.string.no_updates_found))
+                    when (event.syncProgress.updatesCount) {
+                        0 -> emitAction(showToastAction(resId = R.string.no_updates_found))
+                        UpdateCheck.GITHUB_REFRESH_FAILED -> emitAction(showToastAction(resId = R.string.github_refresh_failed))
                     }
                 }
             }
@@ -410,9 +412,11 @@ class WatchListStateViewModel(
 
     private suspend fun requestRefresh() {
         AppLog.d("Refresh requested")
-        val account = prefs.account ?: throw IllegalStateException("account is null")
-        if (authToken.checkToken(account.toAndroidAccount()) is Error) {
-            throw IllegalStateException("auth token is invalid")
+        if (!db.apps().hasGitHubApps()) {
+            val account = prefs.account ?: throw IllegalStateException("account is null")
+            if (authToken.checkToken(account.toAndroidAccount()) is Error) {
+                throw IllegalStateException("auth token is invalid")
+            }
         }
 
         packageStates.clear()

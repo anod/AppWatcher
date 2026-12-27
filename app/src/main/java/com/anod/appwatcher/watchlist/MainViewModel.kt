@@ -3,6 +3,7 @@ package com.anod.appwatcher.watchlist
 import android.accounts.Account
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
@@ -19,6 +20,8 @@ import com.anod.appwatcher.accounts.DeviceRegistrationException
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.Tag
+import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.github.parseRepositories
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.upgrade.UpgradeCheck
@@ -30,7 +33,9 @@ import info.anodsplace.applog.AppLog
 import info.anodsplace.framework.content.ShowToastActionDefaults
 import info.anodsplace.framework.content.StartActivityAction
 import info.anodsplace.ktx.Hash
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,6 +45,9 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okio.buffer
+import okio.source
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
@@ -53,6 +61,7 @@ data class MainViewState(
     val watchListPreferences: WatchListPreferences = WatchListPreferences(),
     val tags: TagCountList = emptyList(),
     val showNewTagDialog: Boolean = false,
+    val gitHubDialog: GitHubDialogState? = null,
     val isDrawerOpen: Boolean = false,
     val accountInitializedRetries: Int = 2
 )
@@ -61,6 +70,10 @@ sealed interface MainViewEvent {
     data object ChooseAccount : MainViewEvent
     class AddNewTagDialog(val show: Boolean) : MainViewEvent
     class DrawerItemClick(val id: DrawerItem.Id) : MainViewEvent
+    class GitHubInput(val text: String) : MainViewEvent
+    class ImportObtainium(val uri: Uri) : MainViewEvent
+    data object AddGitHub : MainViewEvent
+    data object DismissGitHub : MainViewEvent
     class SetAccount(val result: AccountSelectionResult) : MainViewEvent
     class NavigateToTag(val tag: Tag) : MainViewEvent
     class NotificationPermissionResult(val enabled: Boolean) : MainViewEvent
@@ -88,17 +101,22 @@ private fun showToastAction(@StringRes resId: Int = 0, text: String = "", length
     length = length
 )
 
-class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAction>(), KoinComponent {
+class MainViewModel(sharedRepositories: String? = null) : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAction>(), KoinComponent {
     private val database: AppsDatabase by inject()
+    private val gitHubWatchList: GitHubWatchList by inject()
     private val context: Context by inject()
     private val authAccountInitializer: AuthAccountInitializer by inject()
     val authToken: AuthTokenBlocking by inject()
 
     private var accountInitializationJob: Job? = null
+    private var gitHubJob: Job? = null
     private var pendingAccountInitialization: Account? = null
 
     init {
         viewState = MainViewState(
+            gitHubDialog = sharedRepositories?.let {
+                GitHubDialogState(text = it, message = if (it.isBlank()) context.getString(R.string.github_invalid) else null)
+            },
             account = prefs.account,
             accountInitializedRetries = if (prefs.isDeviceRegistrationRequired) 0 else 2,
             lastUpdate = prefs.lastUpdateTime,
@@ -144,14 +162,31 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 }
         }
 
-        if (viewState.account == null || prefs.isDeviceRegistrationRequired) {
-            requestDeviceRegistration()
+        if (sharedRepositories == null && (viewState.account == null || prefs.isDeviceRegistrationRequired)) {
+            viewModelScope.launch {
+                if (viewState.account == null && database.apps().hasGitHubApps()) {
+                    if (prefs.useAutoSync) scheduleRefresh()
+                } else {
+                    requestDeviceRegistration()
+                }
+            }
         }
     }
 
     override fun handleEvent(event: MainViewEvent) {
         when (event) {
-            is MainViewEvent.DrawerItemClick -> emitAction(MainViewAction.NavigateTo(event.id))
+            is MainViewEvent.DrawerItemClick -> if (event.id == DrawerItem.Id.AddGitHub) {
+                viewState = viewState.copy(gitHubDialog = GitHubDialogState())
+            } else {
+                emitAction(MainViewAction.NavigateTo(event.id))
+            }
+            is MainViewEvent.GitHubInput -> viewState = viewState.copy(gitHubDialog = GitHubDialogState(event.text))
+            is MainViewEvent.ImportObtainium -> importObtainium(event.uri)
+            MainViewEvent.AddGitHub -> addGitHub()
+            MainViewEvent.DismissGitHub -> {
+                gitHubJob?.cancel()
+                viewState = viewState.copy(gitHubDialog = null)
+            }
             is MainViewEvent.SetAccount -> {
                 when (event.result) {
                     AccountSelectionResult.Canceled -> if (viewState.account == null) {
@@ -180,6 +215,76 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             is MainViewEvent.DrawerState -> {
                 viewState = viewState.copy(isDrawerOpen = event.isOpen)
                 emitAction(MainViewAction.DrawerState(isOpen = event.isOpen))
+            }
+        }
+    }
+
+    private fun importObtainium(uri: Uri) {
+        val dialog = viewState.gitHubDialog ?: return
+        viewState = viewState.copy(gitHubDialog = dialog.copy(busy = true))
+        gitHubJob = viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("Cannot open export")
+                    stream.source().buffer().use {
+                        if (it.request(8L * 1024 * 1024 + 1)) throw IOException("Export too large")
+                        parseRepositories(it.readUtf8())
+                    }
+                }
+            } catch (_: IOException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+            val preview = when {
+                result == null -> dialog.copy(message = context.getString(R.string.failed_to_read_file))
+                result.repositories.isEmpty() -> dialog.copy(message = context.getString(R.string.github_invalid))
+                else -> GitHubDialogState(
+                    text = result.repositories.joinToString("\n") { it.name },
+                    message = context.getString(R.string.github_import_preview, result.skipped)
+                )
+            }
+            viewState = viewState.copy(gitHubDialog = preview)
+        }
+    }
+
+    private fun addGitHub() {
+        val dialog = viewState.gitHubDialog ?: return
+        if (dialog.busy) return
+        viewState = viewState.copy(gitHubDialog = dialog.copy(busy = true, message = null))
+        gitHubJob = viewModelScope.launch {
+            val input = withContext(Dispatchers.Default) { parseRepositories(dialog.text) }
+            val failed = mutableListOf<String>()
+            var added = 0
+            var duplicates = 0
+            for (repository in input.repositories) {
+                try {
+                    if (gitHubWatchList.add(repository)) added++ else duplicates++
+                } catch (_: IOException) {
+                    failed.add(repository.name)
+                }
+            }
+            val message = when {
+                input.repositories.isEmpty() -> context.getString(R.string.github_invalid)
+                input.repositories.size == 1 && failed.isNotEmpty() -> context.getString(R.string.github_add_failed)
+                added == 0 && failed.isEmpty() -> context.getString(R.string.app_already_added)
+                else -> context.getString(R.string.github_add_result, added, duplicates, failed.size + input.skipped)
+            }
+            if (added > 0 && failed.isEmpty()) {
+                viewState = viewState.copy(gitHubDialog = null)
+                emitAction(showToastAction(text = message))
+            } else {
+                viewState = viewState.copy(gitHubDialog = dialog.copy(
+                    text = if (failed.isEmpty()) dialog.text else failed.joinToString("\n"),
+                    message = message
+                ))
+            }
+            if (added > 0) {
+                if (prefs.useAutoSync) {
+                    scheduleRefresh()
+                } else if (!prefs.areNotificationsEnabled && prefs.updatesFrequency > 0) {
+                    emitAction(MainViewAction.RequestNotificationPermission)
+                }
             }
         }
     }

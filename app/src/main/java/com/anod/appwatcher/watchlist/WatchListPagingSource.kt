@@ -10,6 +10,7 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.packageToApp
+import com.anod.appwatcher.github.GITHUB_PREFIX
 import com.anod.appwatcher.installed.InstalledTaskWorker
 import com.anod.appwatcher.model.AppListFilter
 import com.anod.appwatcher.model.Filters
@@ -185,7 +186,9 @@ class WatchListPagingSource(
                     lockedFilterQuery,
                     database.apps()
                 )
-                val installedPackageStates = packageStates.load(databaseRows.map { it.packageName })
+                val installedPackageStates = packageStates.load(databaseRows.mapNotNull { row ->
+                    row.packageName.takeUnless { it.startsWith(GITHUB_PREFIX) }
+                })
                 val rows = databaseRows
                     .mapIndexed { index, row ->
                         val packageState = installedPackageStates.stateFor(row.packageName)

@@ -21,6 +21,15 @@ interface ChangelogTable {
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC")
     suspend fun ofApp(appId: String): List<AppChange>
 
+    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC LIMIT 1")
+    suspend fun latest(appId: String): AppChange?
+
+    @Query("SELECT ${Columns.VERSION_NAME} FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
+    suspend fun versionNames(appId: String): List<String>
+
+    @Query("DELETE FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
+    suspend fun deleteForApp(appId: String)
+
     @Query("SELECT * FROM $TABLE ORDER BY ${Columns.BASE_ID} DESC")
     fun all(): Cursor
 

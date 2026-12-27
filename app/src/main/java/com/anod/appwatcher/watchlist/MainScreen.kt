@@ -46,8 +46,8 @@ import info.anodsplace.framework.content.startActivity
 import info.anodsplace.permissions.AppPermissions
 
 @Composable
-fun MainScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (NavKey) -> Unit) {
-    val mainViewModel: MainViewModel = viewModel()
+fun MainScreenScene(prefs: Preferences, sharedRepositories: String?, navigateBack: () -> Unit, navigateTo: (NavKey) -> Unit) {
+    val mainViewModel: MainViewModel = viewModel { MainViewModel(sharedRepositories) }
     val mainState by mainViewModel.viewStates.collectAsState(initial = mainViewModel.viewState)
     val listViewModel: WatchListStateViewModel = viewModel(
         factory = WatchListStateViewModel.Factory(
@@ -137,6 +137,7 @@ private fun onMainAction(
         is MainViewAction.NavigateTo -> {
             when (action.id) {
                 DrawerItem.Id.Add -> navigateTo(SceneNavKey.Search())
+                DrawerItem.Id.AddGitHub -> Unit
                 DrawerItem.Id.Installed -> navigateTo(SceneNavKey.Installed(importMode = false))
                 DrawerItem.Id.Refresh -> {}
                 DrawerItem.Id.Settings -> navigateTo(SceneNavKey.Settings)
@@ -212,6 +213,9 @@ fun MainScreen(
         )
     }
 
+    mainState.gitHubDialog?.let { dialog ->
+        GitHubDialog(dialog, onMainEvent)
+    }
     if (mainState.showNewTagDialog) {
         EditTagDialog(
             tag = Tag.empty,

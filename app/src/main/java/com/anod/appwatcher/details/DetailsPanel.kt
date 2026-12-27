@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DividerDefaults
@@ -115,6 +116,8 @@ import com.anod.appwatcher.compose.rememberViewModeStoreOwner
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppChange
 import com.anod.appwatcher.database.entities.Price
+import com.anod.appwatcher.github.GITHUB_PREFIX
+import com.anod.appwatcher.github.gitHubReleaseUrl
 import com.anod.appwatcher.tags.TagSelectionDialog
 import com.anod.appwatcher.tags.TagSnackbar
 import com.anod.appwatcher.utils.StoreIntent
@@ -205,7 +208,7 @@ private fun createAppChooser(appInfo: App, recentChange: AppChange, context: Con
     val text = context.getString(
         R.string.share_text,
         changes,
-        String.format(StoreIntent.URL_WEB_PLAY_STORE, appInfo.packageName)
+        appInfo.gitHubReleaseUrl ?: String.format(StoreIntent.URL_WEB_PLAY_STORE, appInfo.packageName)
     )
 
     builder.setSubject(
@@ -352,9 +355,16 @@ private fun DetailsScreenContent(
             }
 
             if (collapsedFraction < 0.7f) {
+                val releaseUrl = screenState.app?.gitHubReleaseUrl
                 SmallFloatingActionButton(
-                    onClick = { onEvent(DetailsEvent.PlayStore) },
-                    content = { PlayStoreAppIcon() },
+                    onClick = { onEvent(if (releaseUrl != null) DetailsEvent.OpenUrl(releaseUrl) else DetailsEvent.PlayStore) },
+                    content = {
+                        if (releaseUrl != null) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = stringResource(R.string.github_open_release))
+                        } else {
+                            PlayStoreAppIcon()
+                        }
+                    },
                     modifier = Modifier
                         .alpha(1.0f - collapsedFraction)
                         .padding(horizontalCutoutInset)
@@ -428,7 +438,12 @@ fun VersionDetails(screenState: DetailsState) {
             ) {
                 val appPrice = screenState.app.price
                 Text(
-                    text = if (appPrice.isFree) stringResource(id = R.string.free) else appPrice.text,
+                    text = when {
+                        screenState.isGitHub && screenState.app.versionName.isBlank() -> stringResource(R.string.github_no_releases)
+                        screenState.isGitHub -> stringResource(R.string.github_version, screenState.app.versionName)
+                        appPrice.isFree -> stringResource(R.string.free)
+                        else -> appPrice.text
+                    },
                     modifier = Modifier
                         .defaultMinSize(minWidth = 40.dp)
                         .padding(end = 4.dp),
@@ -697,7 +712,7 @@ private fun ChangelogItemHeader(change: AppChange) {
                 .padding(end = 4.dp)
         )
         Text(
-            text = "${change.versionName} (${change.versionCode})",
+            text = if (change.appId.startsWith(GITHUB_PREFIX)) change.versionName else "${change.versionName} (${change.versionCode})",
             modifier = Modifier.weight(1f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -941,7 +956,7 @@ private fun DetailsTopAppBar(
         actions = {
             IconButton(
                 onClick = {
-                    if (screenState.fetchedRemoteDocument) {
+                    if (screenState.fetchedRemoteDocument || screenState.isGitHub) {
                         onEvent(DetailsEvent.WatchAppToggle)
                     } else {
                         if (screenState.isWatched) {
@@ -952,7 +967,7 @@ private fun DetailsTopAppBar(
                         }
                     }
                 },
-                enabled = screenState.isWatched || screenState.fetchedRemoteDocument
+                enabled = screenState.isWatched || screenState.fetchedRemoteDocument || screenState.isGitHub
             ) {
                 WatchedIcon(unwatch = screenState.isWatched)
             }
