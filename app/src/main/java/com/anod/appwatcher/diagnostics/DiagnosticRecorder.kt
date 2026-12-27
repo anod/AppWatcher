@@ -167,7 +167,7 @@ class DiagnosticRecorder(
     }
 
     private fun drainPending() {
-        pendingResults.toList().forEach { it.completeExceptionally(IOException("Diagnostic recorder stopped")) }
+        pendingResults.forEach { it.completeExceptionally(IOException("Diagnostic recorder stopped")) }
     }
 
     private fun offer(priority: Int, tag: String, message: String) {

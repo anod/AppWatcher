@@ -13,7 +13,8 @@ internal object CrashlyticsExceptionFilter {
         if (tr is SyncFailureException) {
             return false
         }
-        val root = rootCause(tr)
+        val chain = causeChain(tr)
+        val root = chain.last()
         return root is CancellationException ||
             root is UserRecoverableAuthException ||
             root is UserRecoverableAuthIOException ||
@@ -21,20 +22,27 @@ internal object CrashlyticsExceptionFilter {
             root.javaClass.name == "android.system.GaiException" ||
             root is UnknownHostException ||
             (root is IOException && root.message?.contains("NetworkError") == true) ||
-            isNetworkException(root)
+            isNetworkException(root) ||
+            isSocketErrno(chain, isNetworkException)
     }
 
-    private fun rootCause(tr: Throwable): Throwable {
-        var current = tr
-        val seen = mutableSetOf<Throwable>()
+    // A failed socket call (e.g. ECONNREFUSED) carries its errno as the root cause; other errnos stay reported.
+    private fun isSocketErrno(chain: List<Throwable>, isNetworkException: (Throwable) -> Boolean): Boolean =
+        chain.size > 1 &&
+            chain.last().javaClass.name == "android.system.ErrnoException" &&
+            isNetworkException(chain[chain.size - 2])
+
+    private fun causeChain(tr: Throwable): List<Throwable> {
+        val chain = mutableListOf(tr)
+        val seen = mutableSetOf(tr)
         repeat(MAX_CAUSE_DEPTH) {
-            val cause = current.cause
+            val cause = chain.last().cause
             if (cause == null || !seen.add(cause)) {
-                return current
+                return chain
             }
-            current = cause
+            chain.add(cause)
         }
-        return current
+        return chain
     }
 
     private const val MAX_CAUSE_DEPTH = 16

@@ -1,5 +1,6 @@
 package com.anod.appwatcher
 
+import com.anod.appwatcher.accounts.AuthTokenTimeoutException
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.sync.SyncFailureException
@@ -16,6 +17,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import java.time.Instant
+import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLProtocolException
@@ -99,7 +101,8 @@ class CrashlyticsExceptionFilterTest {
             EOFException("connection closed"),
             SSLHandshakeException("connection closed during handshake").apply {
                 initCause(EOFException("connection closed"))
-            }
+            },
+            AuthTokenTimeoutException(60_000L, TimeoutException())
         )
         for (manual in listOf(false, true)) {
             for (failure in failures) {
