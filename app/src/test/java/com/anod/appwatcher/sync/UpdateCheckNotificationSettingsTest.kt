@@ -12,17 +12,22 @@ import com.anod.appwatcher.database.ChangelogTable
 import com.anod.appwatcher.database.contentValues
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppChange
+import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
 import finsky.protos.AppDetails
 import finsky.protos.Details
 import finsky.protos.DocDetails
 import finsky.protos.DocV2
+import info.anodsplace.applog.AppLog
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -95,12 +100,14 @@ class UpdateCheckNotificationSettingsTest {
         val sync = async { scheduledSync() }
         try {
             withTimeout(5_000) { feedStarted.await() }
+            harness.coordinator.withUserInitiatedSession { }
         } finally {
             sync.cancelAndJoin()
         }
         assertTrue(sync.isCancelled)
         assertFalse(preferences.isLastUpdatesViewed)
         assertEquals(-1L, preferences.lastUpdateTime)
+        assertEquals(Schedule.STATUS_INTERRUPTED, lastSchedule().result)
         assertEquals(1, lastSchedule().notified)
         assertEquals(listOf(SyncNotification.SYNC_NOTIFICATION_ID to "New version of Alpha"), announcements)
     }
@@ -248,6 +255,43 @@ class UpdateCheckNotificationSettingsTest {
         assertTrue(SyncNotification.SYNC_NOTIFICATION_ID in notifications.cancelled)
         assertEquals(1, lastSchedule().found)
         assertEquals(0, lastSchedule().notified)
+    }
+
+    /**
+     * A sync cancelled (by its deadline or WorkManager) once an update has committed still announces it
+     * and marks it unread, so the next sync neither clears it as already viewed nor skips announcing it.
+     */
+    @Test
+    fun scheduledSyncCancelledAfterCommittingAnUpdateStillAnnouncesIt() = runBlocking {
+        preferences.isLastUpdatesViewed = true
+        preferences.lastUpdateTime = -1L
+        watch("Alpha")
+        val sync = launch(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            updateCheck.perform(Data.EMPTY)
+        }
+        val previousLogger = AppLog.logger
+        AppLog.logger = object : AppLog.Logger {
+            override fun println(priority: Int, tag: String, msg: String) {
+                previousLogger.println(priority, tag, msg)
+                // Logged after the chunk holding the update has committed.
+                if (msg.contains("dbApplied=true")) {
+                    sync.cancel()
+                }
+            }
+        }
+        try {
+            sync.join()
+        } finally {
+            AppLog.logger = previousLogger
+        }
+
+        assertTrue(sync.isCancelled)
+        assertEquals(listOf(SyncNotification.SYNC_NOTIFICATION_ID to "New version of Alpha"), announcements)
+        assertEquals(1, lastSchedule().notified)
+        assertFalse(preferences.isLastUpdatesViewed)
+
+        assertEquals(1, scheduledSync())
+        assertEquals(App.STATUS_UPDATED, database.apps().loadApp("com.example.alpha")!!.status)
     }
 
     private val announcements: List<Pair<Int, String?>>

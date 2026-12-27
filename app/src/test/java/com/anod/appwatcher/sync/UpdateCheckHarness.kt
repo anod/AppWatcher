@@ -21,6 +21,8 @@ import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.DfeApi
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.net.NetworkConnectivity
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -54,12 +56,16 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
         preferences.isWifiOnly = false
         preferences.isDriveSyncEnabled = false
         preferences.lastUpdateTime = -1L
+        updateCheck = createUpdateCheck(6.minutes)
+    }
+
+    fun createUpdateCheck(syncTimeout: Duration): UpdateCheck {
         val deviceRegistrationNotification = DeviceRegistrationNotification(ApplicationContext(context), notifications)
         val tokenProvider = object : AccountAuthTokenProvider {
             override fun getAuthToken(account: Account) = "token"
             override fun invalidateAuthToken(token: String) = Unit
         }
-        updateCheck = UpdateCheck(
+        return UpdateCheck(
             ApplicationContext(context),
             PackageStateCache(context.packageManager),
             notifications,
@@ -76,7 +82,8 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
-            koin.koin
+            koin.koin,
+            syncTimeout
         )
     }
 

@@ -26,6 +26,7 @@ import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -109,6 +110,22 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun deadlineCoversStalledFeedsAndStopsProgressOnce() = runBlocking {
+        GitHubWatchList(db) { releases }.add(requireNotNull(GitHubRepository.parse("Slow/Feed")))
+        val check = harness.createUpdateCheck(500.milliseconds)
+        val broadcasts = shadowOf(ApplicationProvider.getApplicationContext<Application>()).broadcastIntents
+        val before = broadcasts.size
+        assertEquals(-1, withTimeout(5_000) { check.perform(manual) })
+        assertTrue(refreshStarted.isCompleted)
+        assertEquals(Schedule.STATUS_INTERRUPTED, db.schedules().load().first().single().result)
+        assertEquals(
+            listOf(UpdateCheck.SYNC_PROGRESS, UpdateCheck.SYNC_STOP),
+            broadcasts.drop(before).map { it.action }.filter { it == UpdateCheck.SYNC_PROGRESS || it == UpdateCheck.SYNC_STOP }
+        )
+        assertFalse(lastSyncStop.hasExtra(UpdateCheck.EXTRA_UPDATES_COUNT))
+    }
+
+    @Test
     fun cancellationDuringALaterFeedBatchAnnouncesOnlyCommittedUpdates() = runBlocking {
         val baseline = GitHubWatchList(db) { releases }
         repeat(5) { baseline.add(requireNotNull(GitHubRepository.parse("owner/repo$it"))) }
@@ -126,7 +143,7 @@ class GitHubReleaseTest {
         assertEquals("v1", db.apps().loadApp(pausedId)?.versionName)
         assertEquals(4, db.apps().gitHubApps().count { it.status == App.STATUS_UPDATED })
         val result = db.schedules().load().first().single()
-        assertEquals(Schedule.STATUS_FAILED, result.result)
+        assertEquals(Schedule.STATUS_INTERRUPTED, result.result)
         assertEquals(4, result.checked)
         assertEquals(4, result.notified)
         assertEquals(1, harness.notifications.posted.size)
