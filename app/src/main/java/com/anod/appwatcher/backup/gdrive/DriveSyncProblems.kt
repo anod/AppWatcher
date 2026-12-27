@@ -81,7 +81,7 @@ class DriveSyncProblems(
 
     fun syncSucceeded(generation: Int) {
         synchronized(lock) {
-            if (generation == accountGeneration) {
+            if (generation == accountGeneration && !preferences.isDriveAccountSignInRequired) {
                 preferences.lastDriveSyncTime = System.currentTimeMillis()
                 clear()
             }
@@ -128,7 +128,7 @@ class DriveSyncProblems(
         .setSmallIcon(R.drawable.ic_notification)
         .setContentTitle(context.getString(problem.title))
         .setContentText(context.getString(problem.message))
-        .setContentIntent(PendingIntent.getActivity(context.actual, 0, problem.resolution(), PendingIntent.FLAG_IMMUTABLE))
+        .setContentIntent(PendingIntent.getActivity(context.actual, SyncNotification.GMS_NOTIFICATION_ID, problem.resolution(), PendingIntent.FLAG_IMMUTABLE))
         .build()
 
     private val DriveSyncProblem.title: Int
@@ -145,7 +145,8 @@ class DriveSyncProblems(
 
     private fun DriveSyncProblem.resolution(): Intent = when (this) {
         DriveSyncProblem.StorageQuotaExceeded -> Intent(Intent.ACTION_VIEW, GOOGLE_STORAGE_URL.toUri())
-        DriveSyncProblem.AccountNotPresent -> AppWatcherActivity.gDriveSignInIntent(context.actual)
+        // Settings is selected from the launch extras in onCreate, not onNewIntent.
+        DriveSyncProblem.AccountNotPresent -> AppWatcherActivity.gDriveSignInIntent(context.actual).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
     private companion object {

@@ -2,7 +2,10 @@ package com.anod.appwatcher.backup.gdrive
 
 import android.app.Application
 import android.app.NotificationChannel
+import android.app.PendingIntent
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
+import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
@@ -16,10 +19,12 @@ import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -82,6 +87,46 @@ class DriveSyncProblemsTest {
 
         assertTrue(preferences.isDriveAccountSignInRequired)
         assertEquals(null, problems.syncGeneration(TAG))
+    }
+
+    @Test
+    fun inFlightSuccessCannotDismissTheMissingAccountAlertOrAdvanceLastSync() {
+        val notifications = TestNotificationManager()
+        val preferences = preferences(notifications)
+        preferences.lastDriveSyncTime = 123L
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        val upload = checkNotNull(problems.syncGeneration(TAG))
+        val maintenance = checkNotNull(problems.syncGeneration(TAG))
+
+        problems.handle(removedAccount, TAG, maintenance)
+        problems.syncSucceeded(upload)
+
+        assertEquals(123L, preferences.lastDriveSyncTime)
+        assertTrue(notifications.cancelled.isEmpty())
+        assertEquals(DriveSyncProblem.AccountNotPresent.key, preferences.driveSyncProblem)
+        assertEquals(null, problems.syncGeneration(TAG))
+        assertEquals(1, notifications.posted.size)
+    }
+
+    @Test
+    fun missingAccountAlertRelaunchesSettingsWithoutReusingTheSignInIntent() {
+        val signIn = PendingIntent.getActivity(
+            app, 0, AppWatcherActivity.gDriveSignInIntent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE
+        )
+        val notifications = TestNotificationManager()
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences(notifications))
+
+        problems.handle(removedAccount, TAG, checkNotNull(problems.syncGeneration(TAG)))
+
+        val recovery = checkNotNull(notifications.posted.single().second.contentIntent)
+        assertNotEquals(signIn, recovery)
+        assertTrue(recovery.isImmutable)
+        val intent = shadowOf(recovery).savedIntent
+        assertEquals(AppWatcherActivity::class.java.name, intent.component?.className)
+        assertTrue(intent.getBooleanExtra(AppWatcherActivity.EXTRA_GDRIVE_SIGNIN, false))
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        assertTrue(intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP != 0)
+        assertEquals(0, intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
 
     @Test
