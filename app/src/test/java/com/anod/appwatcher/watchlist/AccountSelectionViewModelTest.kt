@@ -3,10 +3,12 @@ package com.anod.appwatcher.watchlist
 import android.accounts.Account
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.anod.appwatcher.BuildConfig
 import com.anod.appwatcher.R
@@ -15,6 +17,7 @@ import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
@@ -24,14 +27,20 @@ import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.github.GitHubRelease
 import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.github.parseRepositories
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.search.GitHubDialogEvent
 import com.anod.appwatcher.search.GitHubDialogState
+import com.anod.appwatcher.search.GitHubDialogViewModel
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.SearchStatus
 import com.anod.appwatcher.search.SearchViewEvent
 import com.anod.appwatcher.search.SearchViewModel
 import com.anod.appwatcher.search.SearchViewState
+import com.anod.appwatcher.search.importPreview
+import com.anod.appwatcher.sync.SyncScheduler
 import info.anodsplace.context.ApplicationContext
+import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.notification.NotificationManager
 import java.io.IOException
 import java.time.Instant
@@ -41,8 +50,10 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -277,6 +288,53 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun dismissingAnImportDuringTheSecondBatchLeavesPeriodicChecksScheduled() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        preferences.account = null
+        preferences.updatesFrequency = 3600
+        val preview = parseRepositories("Owner/A\nOwner/B\nOwner/C\nOwner/D\nSlow/Feed").importPreview(context, database)
+        val dialog = GitHubDialogViewModel(preview)
+        val store = ViewModelStore()
+        store.put("import", dialog)
+        try {
+            dialog.handleEvent(GitHubDialogEvent.Add)
+            withTimeout(5_000) {
+                while (database.apps().gitHubApps().size < 4) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+        } finally {
+            store.clear()
+        }
+        assertEquals(4, database.apps().gitHubApps().size)
+        assertEquals(1, WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncScheduler.TAG).get().size)
+    }
+
+    @Test
+    fun savedPlayAccountResumesSubmittedSearchAfterInteractiveSignIn() = runBlocking {
+        tokenProvider.requireInteraction = true
+        tokenProvider.releaseFirst.countDown()
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        val action = async { search.viewActions.first() }
+        search.handleEvent(SearchViewEvent.OnSearchEnter("example app"))
+        withTimeout(5_000) {
+            while (!action.isCompleted) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertTrue(action.await() is ScreenCommonAction.StartActivity)
+        tokenProvider.requireInteraction = false
+        search.handleEvent(SearchViewEvent.OnResume)
+        awaitSearchAccount(search, firstAccount, timeoutMillis = 5_000)
+        assertEquals("example app", (search.viewState.searchStatus as SearchStatus.SearchList).query)
+        assertEquals(listOf(firstAccount, firstAccount), tokenProvider.requestedAccounts)
+    }
+
+    @Test
     fun editingDuringPlaySignInDoesNotSubmitTheNewInput() = runBlocking {
         preferences.account = null
         val search = SearchViewModel(SearchViewState())
@@ -468,6 +526,7 @@ class AccountSelectionViewModelTest {
         val firstRequested = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
         val requestedAccounts = CopyOnWriteArrayList<String>()
+        var requireInteraction = false
         private var blocked = false
 
         override fun getAuthToken(account: Account): String {
@@ -477,6 +536,7 @@ class AccountSelectionViewModelTest {
                 firstRequested.countDown()
                 check(releaseFirst.await(5, TimeUnit.SECONDS))
             }
+            if (requireInteraction) throw AuthTokenStartIntent(Intent())
             return "token-${account.name}"
         }
 

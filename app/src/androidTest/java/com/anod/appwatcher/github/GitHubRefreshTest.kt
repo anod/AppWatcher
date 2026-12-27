@@ -9,6 +9,7 @@ import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.webUrl
+import com.anod.appwatcher.sync.UpdatedApp
 import info.anodsplace.context.ApplicationContext
 import java.io.File
 import java.io.IOException
@@ -60,7 +61,9 @@ class GitHubRefreshTest {
             assertTrue(restored.changelog().ofApp(repo.id).isEmpty())
 
             val watchList = GitHubWatchList(restored, feed)
-            suspend fun refresh() = watchList.refresh(restored.apps().gitHubApps(), lastUpdatesViewed = false).updates
+            suspend fun refresh() = buildList<UpdatedApp> {
+                watchList.refresh(restored.apps().gitHubApps(), lastUpdatesViewed = false) { addAll(it.updates) }
+            }
             assertFalse(watchList.add(repo))
             assertTrue(refresh().isEmpty())
             assertEquals(original.changelog().ofApp(repo.id), restored.changelog().ofApp(repo.id))
@@ -105,16 +108,17 @@ class GitHubRefreshTest {
             val apps = db.apps().gitHubApps()
             val feed = PausedFeed(unavailableId = apps[1].appId)
             val watchList = GitHubWatchList(db, feed)
-            val refresh = async { watchList.refresh(apps, lastUpdatesViewed = true) }
+            val batches = mutableListOf<GitHubWatchList.Batch>()
+            val refresh = async { watchList.refresh(apps, lastUpdatesViewed = true, onBatch = batches::add) }
             feed.awaitBatch()
             db.apps().updateStatus(apps.first().rowId, App.STATUS_DELETED)
             feed.resume()
-            val result = refresh.await()
+            refresh.await()
             assertEquals(4, feed.peak)
-            assertEquals(1, result.unavailable)
-            assertEquals(7, result.updates.size)
+            assertEquals(1, batches.sumOf { it.failures.size })
+            assertEquals(7, batches.sumOf { it.updates.size })
             assertEquals(App.STATUS_DELETED, db.apps().loadAppRow(apps.first().rowId)?.status)
-            assertTrue(watchList.refresh(db.apps().gitHubApps(), lastUpdatesViewed = true).updates.isEmpty())
+            watchList.refresh(db.apps().gitHubApps(), lastUpdatesViewed = true) { assertTrue(it.updates.isEmpty()) }
         } finally {
             db.close()
         }

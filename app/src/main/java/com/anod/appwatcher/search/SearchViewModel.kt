@@ -273,6 +273,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         val checkTokenResult = authToken.checkToken(account)
         if (checkTokenResult is CheckTokenResult.Error) {
             if (checkTokenResult.error is CheckTokenError.RequiresInteraction) {
+                pendingPlayQuery = input
                 emitAction(startActivityAction(checkTokenResult.error.intent))
             } else if (!networkConnection.isNetworkAvailable) {
                 emit(SearchStatus.NoNetwork(query = query))
@@ -352,8 +353,9 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         if (accountInitializationJob?.isActive == true) {
             return
         }
+        val resumePlaySearch = pendingPlayQuery != null && !prefs.isDeviceRegistrationRequired
         val account = pendingAccountInitialization
-            ?: if (prefs.isDeviceRegistrationAuthorized) prefs.account?.toAndroidAccount() else null
+            ?: if (resumePlaySearch || prefs.isDeviceRegistrationAuthorized) prefs.account?.toAndroidAccount() else null
         if (account != null) {
             onAccountSelected(
                 account,

@@ -94,6 +94,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
                     emitAction(GitHubDialogAction.Message(context.getString(R.string.notifications_not_enabled)))
                     prefs.notificationDisabledToastCount++
                 }
+                if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
                 finishAddition()
             }
         }
@@ -123,6 +124,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
         if (dialog !is GitHubDialogState.Review || dialog.busy || dialog.selected.isEmpty()) return
         viewState = dialog.copy(busy = true, message = "")
         viewModelScope.launch {
+            if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
             val (added, duplicates, failed) = gitHubWatchList.addAll(dialog.repositories.filter { it.id in dialog.selected })
             val message = when {
                 dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.github_add_failed)
@@ -148,8 +150,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
         }
     }
 
-    private suspend fun finishAddition() {
-        if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
+    private fun finishAddition() {
         val review = viewState
         if (review is GitHubDialogState.Review && review.busy) emitAction(GitHubDialogAction.Added)
     }

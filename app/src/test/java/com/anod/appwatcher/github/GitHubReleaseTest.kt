@@ -1,24 +1,30 @@
 package com.anod.appwatcher.github
 
 import android.app.Application
+import android.app.Notification
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
+import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.webUrl
 import com.anod.appwatcher.search.GitHubDialogState
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.importPreview
+import com.anod.appwatcher.sync.SyncFailureException
 import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.sync.UpdateCheckHarness
 import finsky.protos.Details
+import info.anodsplace.applog.AppLog
 import java.io.IOException
+import java.security.cert.CertificateException
 import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -45,15 +51,16 @@ class GitHubReleaseTest {
     private val repo = requireNotNull(GitHubRepository.parse("Owner/Project"))
     private val stable = GitHubRelease("v1", Instant.parse("2026-06-01T10:00:00Z"), "First")
     private var releases = listOf(stable)
-    private var unavailable: String? = null
+    private var pausedId = "github:slow/feed"
+    private val errors = mutableMapOf<String, IOException>()
     private val refreshStarted = CompletableDeferred<Unit>()
     private val resumeRefresh = CompletableDeferred<Unit>()
     private val harness = UpdateCheckHarness(ApplicationProvider.getApplicationContext()) {
-        if (it.id == "github:slow/feed") {
+        if (it.id == pausedId) {
             refreshStarted.complete(Unit)
             resumeRefresh.await()
         }
-        if (it.id == unavailable) throw IOException("Unavailable")
+        errors[it.id]?.let { error -> throw error }
         releases
     }
     private val db = harness.database
@@ -101,6 +108,30 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun cancellationDuringALaterFeedBatchAnnouncesOnlyCommittedUpdates() = runBlocking {
+        val baseline = GitHubWatchList(db) { releases }
+        repeat(5) { baseline.add(requireNotNull(GitHubRepository.parse("owner/repo$it"))) }
+        pausedId = db.apps().gitHubApps().last().appId
+        harness.preferences.isLastUpdatesViewed = true
+        releases = listOf(stable.copy(tag = "v2", notes = "New"), stable)
+        val refresh = async { harness.updateCheck.perform(Data.EMPTY) }
+        try {
+            withTimeout(5_000) { refreshStarted.await() }
+        } finally {
+            refresh.cancelAndJoin()
+        }
+        assertTrue(refresh.isCancelled)
+        assertFalse(harness.preferences.isLastUpdatesViewed)
+        assertEquals("v1", db.apps().loadApp(pausedId)?.versionName)
+        assertEquals(4, db.apps().gitHubApps().count { it.status == App.STATUS_UPDATED })
+        val result = db.schedules().load().first().single()
+        assertEquals(Schedule.STATUS_FAILED, result.result)
+        assertEquals(4, result.checked)
+        assertEquals(4, result.notified)
+        assertEquals(1, harness.notifications.posted.size)
+    }
+
+    @Test
     fun obtainiumExportsAndShareLinksOnlySelectGitHubRepositories() {
         val app = """{"id":"org.example","url":"https://github.com/Owner/Project","additionalSettings":"{}"}"""
         val array = """[$app,{"url":"https://f-droid.org/packages/example"}]"""
@@ -108,7 +139,10 @@ class GitHubReleaseTest {
         val expected = SearchInput.GitHub(repo.name)
         assertEquals(expected, SearchInput.shared("obtainium://apps/${Uri.encode(array)}", ""))
         assertEquals(expected, SearchInput.shared("obtainium://add?url=${Uri.encode("https://github.com/Owner/Project")}", ""))
-        assertEquals(expected, SearchInput.shared("https://apps.obtainium.imranr.dev/redirect?r=$link", ""))
+        val redirect = "https://apps.obtainium.imranr.dev/redirect?r="
+        for (nested in listOf(link, Uri.encode(link))) {
+            assertEquals(expected, SearchInput.shared(redirect + nested, ""))
+        }
         assertEquals(SearchInput.PlayStore.Package("example.app"), SearchInput.shared("https://play.google.com/store/apps/details?id=example.app", ""))
         for (input in listOf(array, """{"schemaVersion":2,"apps":$array}""", link, "https://apps.obtainium.imranr.dev/redirect?r=$link")) {
             val parsed = parseRepositories(input)
@@ -222,6 +256,22 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun missingRestoredTagDoesNotDowngradeToAnEditedReleaseOrBlockFutureUpdates() = runBlocking {
+        val v2 = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
+        releases = listOf(v2, stable)
+        harness.gitHub.add(repo)
+        db.changelog().deleteForApp(repo.id)
+        releases = listOf(stable.copy(updated = stable.updated.plusSeconds(20)))
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+        assertTrue(harness.notifications.posted.isEmpty())
+        releases = listOf(stable.copy(tag = "v3", updated = stable.updated.plusSeconds(30))) + releases
+        assertEquals(1, harness.updateCheck.perform(manual))
+        assertEquals("v3", db.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
     fun firstReleaseOfEmptyFeedIsAnnouncedAndUnwatchedRepositoriesAreSkipped() = runBlocking {
         releases = emptyList()
         harness.gitHub.add(repo)
@@ -231,7 +281,7 @@ class GitHubReleaseTest {
         db.apps().updateStatus(row.rowId, App.STATUS_DELETED)
         assertFalse(db.apps().hasGitHubApps())
         releases = listOf(stable.copy(tag = "v2"), stable)
-        assertTrue(harness.gitHub.refresh(listOf(row), true).updates.isEmpty())
+        harness.gitHub.refresh(listOf(row), lastUpdatesViewed = true) { assertTrue(it.updates.isEmpty()) }
         assertEquals(App.STATUS_DELETED, db.apps().loadApp(repo.id)?.status)
         assertTrue(harness.gitHub.add(repo))
         assertEquals(0, harness.updateCheck.perform(manual))
@@ -255,6 +305,61 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun replacementNotificationIncludesOnlyUnreadReleasesPassingTheOriginalFilters() = runBlocking {
+        harness.preferences.isNotifyNoChanges = false
+        harness.gitHub.add(repo)
+        val suppressed = requireNotNull(GitHubRepository.parse("Owner/Suppressed"))
+        GitHubWatchList(db) { listOf(stable.copy(notes = "New")) }.add(suppressed)
+        releases = listOf(stable.copy(tag = "v2", notes = "New"), stable)
+        assertEquals(2, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals("New version of Owner/Project", harness.notifications.posted.single().second.extras.getString(Notification.EXTRA_TITLE))
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals(1, harness.notifications.posted.size)
+        val other = requireNotNull(GitHubRepository.parse("Owner/Another"))
+        GitHubWatchList(db) { listOf(stable) }.add(other)
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals("Owner/Project, Owner/Another", harness.notifications.posted.last().second.extras.getString(Notification.EXTRA_TEXT))
+    }
+
+    @Test
+    fun feedFailuresReportOnlySanitizedDiagnosticsAndDoNotBlockOtherFeeds() = runBlocking {
+        harness.gitHub.add(repo)
+        val failures = listOf(
+            GitHubHttpException(429), GitHubHttpException(503), GitHubHttpException(404),
+            SSLHandshakeException("private").apply { initCause(CertificateException("private")) },
+            assertThrows(IOException::class.java) { parseReleases("<private/>".byteInputStream()) }
+        )
+        failures.forEachIndexed { index, failure ->
+            val broken = requireNotNull(GitHubRepository.parse("owner/broken$index"))
+            harness.gitHub.add(broken)
+            errors[broken.id] = failure
+        }
+        releases = listOf(stable.copy(tag = "v2"), stable)
+        val reported = mutableListOf<Throwable>()
+        val previous = AppLog.instance.listener
+        AppLog.instance.listener = object : AppLog.Listener {
+            override fun onLogException(tr: Throwable) {
+                reported.add(tr)
+            }
+        }
+        try {
+            assertEquals(1, harness.updateCheck.perform(manual))
+        } finally {
+            AppLog.instance.listener = previous
+        }
+        assertEquals(failures.size, reported.size)
+        assertTrue(reported.all { it is SyncFailureException && it.cause == null })
+        val messages = reported.map { requireNotNull(it.message) }
+        assertTrue(messages.all { "github-feed" in it && "private" !in it && "owner/" !in it })
+        assertEquals(2, messages.count { "failureKind=expected-transient" in it })
+        assertEquals(3, messages.count { "failureKind=unexpected" in it })
+        assertTrue(messages.any { "CertificateException" in it })
+        assertTrue(messages.any { "XmlPullParserException" in it })
+    }
+
+    @Test
     fun mixedRefreshExcludesFeedsFromPlayAndDoesNotLoseOtherUpdatesOnFeedFailure() = runBlocking {
         harness.gitHub.add(repo)
         val other = requireNotNull(GitHubRepository.parse("owner/second"))
@@ -266,7 +371,7 @@ class GitHubReleaseTest {
             sent.addAll(ids.map { it.packageName })
             Details.BulkDetailsResponse.getDefaultInstance()
         }
-        unavailable = repo.id
+        errors[repo.id] = IOException("Unavailable")
         releases = listOf(stable.copy(tag = "v2"), stable)
         assertEquals(1, harness.updateCheck.perform(manual))
         assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false))

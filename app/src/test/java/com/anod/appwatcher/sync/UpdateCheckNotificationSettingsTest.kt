@@ -12,14 +12,22 @@ import com.anod.appwatcher.database.ChangelogTable
 import com.anod.appwatcher.database.contentValues
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppChange
+import com.anod.appwatcher.github.GitHubRepository
+import com.anod.appwatcher.github.GitHubWatchList
 import finsky.protos.AppDetails
 import finsky.protos.Details
 import finsky.protos.DocDetails
 import finsky.protos.DocV2
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -37,6 +45,7 @@ import org.robolectric.annotation.Config
 class UpdateCheckNotificationSettingsTest {
     private val manualSync = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
     private val remoteApps = mutableMapOf<String, RemoteApp>()
+    private val feedStarted = CompletableDeferred<Unit>()
     private lateinit var harness: UpdateCheckHarness
     private val notifications get() = harness.notifications
     private val preferences get() = harness.preferences
@@ -45,7 +54,10 @@ class UpdateCheckNotificationSettingsTest {
 
     @Before
     fun setUp() {
-        harness = UpdateCheckHarness(ApplicationProvider.getApplicationContext())
+        harness = UpdateCheckHarness(ApplicationProvider.getApplicationContext()) {
+            feedStarted.complete(Unit)
+            awaitCancellation()
+        }
         harness.dfeApi.bulkDetailsResponse = { docIds, forUpdateCheck ->
             val response = Details.BulkDetailsResponse.newBuilder()
             for (docId in docIds) {
@@ -71,6 +83,24 @@ class UpdateCheckNotificationSettingsTest {
 
         assertEquals(1, scheduledSync())
 
+        assertEquals(1, lastSchedule().notified)
+        assertEquals(listOf(SyncNotification.SYNC_NOTIFICATION_ID to "New version of Alpha"), announcements)
+    }
+
+    @Test
+    fun cancellationDuringFeedRefreshStillAnnouncesTheCommittedPlayUpdate() = runBlocking {
+        watch("Alpha")
+        GitHubWatchList(database) { emptyList() }.add(requireNotNull(GitHubRepository.parse("owner/repo")))
+        preferences.isLastUpdatesViewed = true
+        val sync = async { scheduledSync() }
+        try {
+            withTimeout(5_000) { feedStarted.await() }
+        } finally {
+            sync.cancelAndJoin()
+        }
+        assertTrue(sync.isCancelled)
+        assertFalse(preferences.isLastUpdatesViewed)
+        assertEquals(-1L, preferences.lastUpdateTime)
         assertEquals(1, lastSchedule().notified)
         assertEquals(listOf(SyncNotification.SYNC_NOTIFICATION_ID to "New version of Alpha"), announcements)
     }

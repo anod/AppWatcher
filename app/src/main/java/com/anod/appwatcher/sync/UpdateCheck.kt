@@ -29,6 +29,7 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.preserveCachedMetadata
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.github.GitHubHttpException
 import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.PackageState
@@ -61,6 +62,7 @@ import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -178,43 +180,68 @@ class UpdateCheck(
 
         val lastUpdatesViewed = preferences.isLastUpdatesViewed
         val play = checkPlayStore(schedule, gitHubApps.isNotEmpty(), lastUpdatesViewed)
-        val github = if (gitHubApps.isNotEmpty()) {
-            ensureStarted(schedule)
-            koin.get<GitHubWatchList>().refresh(gitHubApps, lastUpdatesViewed)
-        } else {
-            GitHubWatchList.Result(emptyList(), 0)
-        }
-        val updatedApps = play.updates + github.updates
-        val checked = play.checked + gitHubApps.size
-        val unavailable = play.unavailable + github.unavailable
-        val status = if (play.status == Schedule.STATUS_SUCCESS && github.unavailable > 0 && github.unavailable == checked) {
-            Schedule.STATUS_FAILED
-        } else {
-            play.status
-        }
-        val finished = schedule.finish(status, checked, updatedApps.size, unavailable)
-        SchedulesTable.Queries.save(finished, database)
-        if (play is PlayResult.Failed) {
-            val failure = SyncFailureException(finished, play.stage, play.cause)
-            AppLog.e(checkNotNull(failure.message), "UpdateCheck", failure)
+        val updatedApps = play.updates.toMutableList()
+        var checked = play.checked
+        var gitHubFailures = 0
+        val finished: Schedule
+        try {
+            if (gitHubApps.isNotEmpty()) {
+                ensureStarted(schedule)
+                koin.get<GitHubWatchList>().refresh(gitHubApps, lastUpdatesViewed) { batch ->
+                    checked += batch.checked
+                    updatedApps.addAll(batch.updates)
+                    gitHubFailures += batch.failures.size
+                    for (error in batch.failures) {
+                        reportFailure(schedule.finish(Schedule.STATUS_FAILED), SyncFailureStage.GITHUB_FEED, error)
+                    }
+                }
+            }
+        } finally {
+            // A stopped worker must not lose results already committed by Play or an earlier feed batch.
+            val status = when {
+                checked < play.checked + gitHubApps.size -> Schedule.STATUS_FAILED
+                play.status != Schedule.STATUS_SUCCESS -> play.status
+                gitHubFailures > 0 && gitHubFailures == checked -> Schedule.STATUS_FAILED
+                else -> Schedule.STATUS_SUCCESS
+            }
+            finished = schedule.finish(status, checked, updatedApps.size, play.unavailable + gitHubFailures)
+            withContext(NonCancellable) {
+                SchedulesTable.Queries.save(finished, database)
+                if (play is PlayResult.Failed) reportFailure(finished, play.stage, play.cause)
+                if (!manualSync && updatedApps.any { it.isNewUpdate } && lastUpdatesViewed) {
+                    preferences.isLastUpdatesViewed = false
+                }
+                if (status == Schedule.STATUS_SUCCESS || updatedApps.isNotEmpty()) {
+                    notifyIfNeeded(manualSync, updatedApps, finished, if (lastUpdatesViewed) emptyList() else gitHubApps)
+                }
+            }
         }
         if (updatedApps.isNotEmpty() && updatedApps.first().uploadTime == 0L) {
             AppLog.e("Cannot parse update upload date")
         }
 
         val now = System.currentTimeMillis()
-        if (status == Schedule.STATUS_SUCCESS) {
+        if (finished.result == Schedule.STATUS_SUCCESS) {
             preferences.lastUpdateTime = now
-        }
-        if (!manualSync && updatedApps.any { it.isNewUpdate } && lastUpdatesViewed) {
-            preferences.isLastUpdatesViewed = false
-        }
-        if (status == Schedule.STATUS_SUCCESS || updatedApps.isNotEmpty()) {
-            notifyIfNeeded(manualSync, updatedApps, finished)
         }
         performMaintenance(manualSync, now)
         AppLog.d("Finish::perform()")
-        finishSync(finished, gitHubFailed = manualSync && github.unavailable > 0)
+        finishSync(finished, gitHubFailed = manualSync && gitHubFailures > 0)
+    }
+
+    private fun reportFailure(schedule: Schedule, stage: SyncFailureStage, cause: Throwable) {
+        val failure = SyncFailureException(schedule, stage, cause)
+        AppLog.e(checkNotNull(failure.message), "UpdateCheck", failure)
+    }
+
+    private suspend fun unreadGitHubUpdates(apps: List<App>): List<UpdatedApp> {
+        val unread = apps.filter { it.status == App.STATUS_UPDATED }.associateBy { it.rowId }
+        return AppListTable.Queries.loadAppList(unread.keys.toList(), database.apps()).mapNotNull { item ->
+            // Skip rows updated again, unwatched or replaced while the feeds were loading.
+            if (item.app != unread[item.app.rowId]) return@mapNotNull null
+            UpdatedApp(item.app, item.changeDetails.orEmpty(), installedVersionCode = 0, installedEnabled = false, isNewUpdate = false)
+                .copy(noNewDetails = item.noNewDetails)
+        }
     }
 
     private suspend fun skipSync(schedule: Schedule, status: Int): Int {
@@ -756,7 +783,7 @@ class UpdateCheck(
         )
     }
 
-    private suspend fun notifyIfNeeded(manualSync: Boolean, updatedApps: List<UpdatedApp>, schedule: Schedule) {
+    private suspend fun notifyIfNeeded(manualSync: Boolean, updatedApps: List<UpdatedApp>, schedule: Schedule, unreadFeeds: List<App>) {
         val sn = SyncNotification(context, notificationManager)
         if (manualSync) {
             if (updatedApps.isEmpty()) {
@@ -766,11 +793,12 @@ class UpdateCheck(
             }
             sn.cancel()
         } else if (updatedApps.isNotEmpty()) {
+            val candidates = if (unreadFeeds.isEmpty()) updatedApps else updatedApps + unreadGitHubUpdates(unreadFeeds)
             val filter = SyncNotification.Filter(preferences)
             val filteredApps = if (filter.hasFilters) {
-                filter.apply(updatedApps)
+                filter.apply(candidates)
             } else {
-                updatedApps
+                candidates
             }
             AppLog.i("Notifying about ${filteredApps.size} updates", "UpdateCheck")
             database.schedules().updateNotified(schedule.id, filteredApps.size)
@@ -1070,6 +1098,7 @@ private fun isTransientChunkFailure(error: Exception): Boolean =
 private fun Throwable.syncFailureDescription(): String {
     val details = when (this) {
         is DfeServerError -> " [statusCode=${statusCode ?: "none"}]"
+        is GitHubHttpException -> " [statusCode=$statusCode]"
         else -> ""
     }
     return "${javaClass.name}$details"
@@ -1077,7 +1106,8 @@ private fun Throwable.syncFailureDescription(): String {
 
 internal enum class SyncFailureStage(val value: String) {
     SESSION_INITIALIZATION("session-initialization"),
-    PLAY_STORE_UPDATE_CHECK("play-store-update-check")
+    PLAY_STORE_UPDATE_CHECK("play-store-update-check"),
+    GITHUB_FEED("github-feed")
 }
 
 internal class SyncFailureException(
@@ -1108,10 +1138,14 @@ internal class SyncFailureException(
 
         private fun isExpectedTransientFailure(error: Throwable): Boolean {
             val causes = error.causeChain()
-            val serverError = causes.filterIsInstance<DfeServerError>().firstOrNull { it.statusCode != null }
-            if (serverError != null) {
-                return serverError.statusCode == 429 || serverError.statusCode?.let { it in 500..599 } == true
+            val statusCode = causes.firstNotNullOfOrNull {
+                when (it) {
+                    is DfeServerError -> it.statusCode
+                    is GitHubHttpException -> it.statusCode
+                    else -> null
+                }
             }
+            if (statusCode != null) return statusCode == 429 || statusCode in 500..599
             if (causes.any {
                     it is DfeParseError ||
                         it is CertificateException ||

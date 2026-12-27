@@ -57,7 +57,12 @@ internal fun parseRepositories(input: String): RepositoryImport {
         obtainiumRepositories(text)
     } else {
         text.lines().filterNot { it.isBlank() }.flatMap { line ->
-            val link = line.trim().removePrefix(OBTAINIUM_REDIRECT)
+            val trimmed = line.trim()
+            val link = when {
+                trimmed.startsWith("${OBTAINIUM_REDIRECT}obtainium://") -> trimmed.removePrefix(OBTAINIUM_REDIRECT)
+                trimmed.startsWith(OBTAINIUM_REDIRECT) -> Uri.parse(trimmed).getQueryParameter("r").orEmpty()
+                else -> trimmed
+            }
             if (link.startsWith("obtainium://")) {
                 val uri = Uri.parse(link)
                 val data = uri.getQueryParameter("url") ?: uri.path.orEmpty().removePrefix("/")

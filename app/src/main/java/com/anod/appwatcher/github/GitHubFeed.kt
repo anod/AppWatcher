@@ -19,6 +19,8 @@ import org.xmlpull.v1.XmlPullParserException
 
 internal data class GitHubRelease(val tag: String, val updated: Instant, val notes: String)
 
+internal class GitHubHttpException(val statusCode: Int) : IOException("GitHub HTTP $statusCode")
+
 internal fun interface GitHubFeed {
     suspend fun load(repository: GitHubRepository): List<GitHubRelease>
 }
@@ -40,7 +42,7 @@ internal class AtomGitHubFeed(client: OkHttpClient, cache: Cache) : GitHubFeed {
     }
 
     private fun readFeed(response: Response): List<GitHubRelease> {
-        if (!response.isSuccessful) throw IOException("GitHub HTTP ${response.code}")
+        if (!response.isSuccessful) throw GitHubHttpException(response.code)
         if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("GitHub feed too large")
         return parseReleases(response.body.byteStream())
     }
