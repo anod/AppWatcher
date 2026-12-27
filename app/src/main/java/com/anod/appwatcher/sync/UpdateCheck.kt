@@ -78,7 +78,7 @@ import org.koin.core.parameter.parametersOf
  *  @date 6/3/2017
  */
 
-class UpdateCheck(
+class UpdateCheck internal constructor(
     private val context: info.anodsplace.context.ApplicationContext,
     private val packageStates: PackageStateCache,
     private val notificationManager: info.anodsplace.notification.NotificationManager,
@@ -89,6 +89,7 @@ class UpdateCheck(
     private val uploadDateParserCache: UploadDateParserCache,
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
+    private val gitHubWatchList: GitHubWatchList,
     private val koin: Koin,
     /** Caps active sync time after acquiring the session; WorkManager cancellation also interrupts the session wait. */
     private val syncTimeout: Duration
@@ -246,7 +247,7 @@ class UpdateCheck(
         try {
             if (gitHubApps.isNotEmpty()) {
                 val reportedFailures = mutableSetOf<String>()
-                koin.get<GitHubWatchList>().refresh(gitHubApps, lastUpdatesViewed) { batch ->
+                gitHubWatchList.refresh(gitHubApps, lastUpdatesViewed) { batch ->
                     checked += batch.checked
                     updatedApps.addAll(batch.updates)
                     gitHubFailures += batch.failures.size

@@ -43,10 +43,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
     val gitHub = GitHubWatchList(database, feed)
     val coordinator = PlaySessionCoordinator()
     private val koin = koinApplication {
-        modules(module {
-            single<DfeApi> { dfeApi }
-            single { gitHub }
-        })
+        modules(module { single<DfeApi> { dfeApi } })
     }
     val preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
     val updateCheck: UpdateCheck
@@ -82,6 +79,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            gitHub,
             koin.koin,
             syncTimeout
         )

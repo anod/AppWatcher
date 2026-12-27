@@ -231,7 +231,7 @@ fun SearchResultsScreen(
                 }
                 is SearchStatus.Error -> RetryButton(onRetryClick = playSearch)
                 is SearchStatus.NoNetwork -> RetryButton(onRetryClick = playSearch)
-                SearchStatus.Add, is SearchStatus.GitHubDialog -> AddSources(screenState.searchQuery, playSearch, onEvent)
+                SearchStatus.Add, is SearchStatus.GitHubDialog -> AddSources(screenState.searchQuery, playSearch, onEvent, noResults = false)
                 is SearchStatus.SearchList -> {
                     val pagingData = remember(searchStatus.query, searchStatus.generation) { pagingDataFlow(searchStatus.query) }
                     val items = pagingData.collectAsLazyPagingItems()
@@ -283,7 +283,7 @@ fun SearchResultsScreen(
 }
 
 @Composable
-private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (SearchViewEvent) -> Unit, noResults: Boolean = false) {
+private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (SearchViewEvent) -> Unit, noResults: Boolean) {
     val focusManager = LocalFocusManager.current
     Column(
         modifier = Modifier
@@ -303,7 +303,12 @@ private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (Search
             enabled = remember(query) { SearchInput.explicitPlay(query) !is SearchInput.GitHub },
             onClick = onPlaySearch
         )
-        SourceButton(Icons.Default.RssFeed, stringResource(R.string.add_github), stringResource(R.string.add_github_hint)) {
+        SourceButton(
+            icon = Icons.Default.RssFeed,
+            title = stringResource(R.string.add_github),
+            hint = stringResource(R.string.add_github_hint),
+            enabled = true
+        ) {
             focusManager.clearFocus()
             onEvent(SearchViewEvent.OpenGitHub)
         }
@@ -311,7 +316,7 @@ private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (Search
 }
 
 @Composable
-private fun SourceButton(icon: ImageVector, title: String, hint: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun SourceButton(icon: ImageVector, title: String, hint: String, enabled: Boolean, onClick: () -> Unit) {
     FilledTonalButton(
         onClick = onClick,
         enabled = enabled,

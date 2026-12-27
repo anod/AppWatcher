@@ -123,6 +123,7 @@ fun createAppModule(): Module = module {
             playSessionCoordinator = get(),
             uploadDateParserCache = get(),
             deviceRegistrationNotification = get(),
+            gitHubWatchList = get(),
             koin = getKoin(),
             // Below WorkManager's 10 minute execution limit, so a stalled sync records itself as interrupted.
             syncTimeout = 6.minutes
