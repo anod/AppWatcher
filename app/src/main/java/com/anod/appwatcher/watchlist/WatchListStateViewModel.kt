@@ -26,6 +26,7 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.navigation.SceneNavKey
+import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.utils.BaseFlowViewModel
@@ -306,7 +307,7 @@ class WatchListStateViewModel(
                 viewState = viewState.copy(showSearch = false, titleFilter = "")
                 emitAction(
                     ScreenCommonAction.NavigateTo(
-                        SceneNavKey.Search(keyword = query, focus = true, initiateSearch = true)
+                        SceneNavKey.Search(SearchInput.parse(query))
                     ))
             }
 
@@ -334,7 +335,7 @@ class WatchListStateViewModel(
                 when (event.idx) {
                     1 -> emitAction(
                         ScreenCommonAction.NavigateTo(
-                            SceneNavKey.Search(focus = true,)
+                            SceneNavKey.Search(SearchInput.Edit(""))
                         ))
 
                     2 -> emitAction(ScreenCommonAction.NavigateTo(SceneNavKey.Installed(importMode = true)))

@@ -21,15 +21,24 @@ import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.github.GitHubRelease
+import com.anod.appwatcher.github.GitHubRepository
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.search.GitHubDialogState
+import com.anod.appwatcher.search.SearchInput
+import com.anod.appwatcher.search.SearchStatus
 import com.anod.appwatcher.search.SearchViewEvent
 import com.anod.appwatcher.search.SearchViewModel
 import com.anod.appwatcher.search.SearchViewState
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.notification.NotificationManager
+import java.io.IOException
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -59,6 +68,7 @@ class AccountSelectionViewModelTest {
     private val secondAccount = "second@example.com"
     private val thirdAccount = "third@example.com"
     private val tokenProvider = BlockingTokenProvider(firstAccount)
+    private val pendingFeed = CompletableDeferred<List<GitHubRelease>>()
     private val dfeApi = FakeDfeApi()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
     private val viewModelStore = ViewModelStore()
@@ -104,6 +114,15 @@ class AccountSelectionViewModelTest {
                 single<Context> { context }
                 single { preferences }
                 single { database }
+                single {
+                    GitHubWatchList(database) { repo ->
+                        when (repo.name) {
+                            "Slow/Feed" -> pendingFeed.await()
+                            "Missing/Repo" -> throw IOException("Not found")
+                            else -> listOf(GitHubRelease("v1-beta", Instant.EPOCH, "Preview"))
+                        }
+                    }
+                }
                 single { authToken }
                 single { initializer }
             })
@@ -184,7 +203,76 @@ class AccountSelectionViewModelTest {
             search.handleEvent(SearchViewEvent.OnSearchEnter(input))
             val exact = input != "example app"
             assertEquals(if (exact) "org.example" else input, search.viewState.searchQuery)
-            assertEquals(exact, search.viewState.isPackageSearch)
+            assertEquals(exact, search.viewState.input is SearchInput.PlayStore.Package)
+        }
+    }
+
+    @Test
+    fun githubSubmissionsShowAnInlineResultWithoutWatchingOrSigningIn() = runBlocking {
+        preferences.account = null
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        for (input in listOf(
+            "Owner/Repo",
+            "https://github.com/Owner/Repo",
+            "https://github.com/Owner/Repo.git",
+            "https://github.com/Owner/Repo/releases/latest",
+            "https://github.com/Owner/Repo/releases/tag/v1#notes",
+            "https://github.com/Owner/Repo/releases.atom?source=share"
+        )) {
+            search.handleEvent(SearchViewEvent.OnSearchEnter(input))
+            search.awaitSearch()
+            val result = search.viewState.searchStatus as SearchStatus.GitHubResult
+            assertEquals("Owner/Repo", result.app.title)
+            assertEquals("v1-beta", result.app.versionName)
+            assertEquals(SearchInput.GitHub("Owner/Repo"), search.viewState.input)
+        }
+        assertTrue(database.apps().gitHubApps().isEmpty())
+        assertTrue(tokenProvider.requestedAccounts.isEmpty())
+    }
+
+    @Test
+    fun searchingWatchedRepositoryShowsLiveTagWithoutConsumingTheUpdate() = runBlocking {
+        val repo = requireNotNull(GitHubRepository.parse("Owner/Repo"))
+        val baseline = GitHubWatchList(database) { listOf(GitHubRelease("old", Instant.EPOCH, "")) }
+        assertTrue(baseline.add(repo))
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        search.handleEvent(SearchViewEvent.OnSearchEnter(repo.name))
+        search.awaitSearch()
+        val result = search.viewState.searchStatus as SearchStatus.GitHubResult
+        assertTrue(result.isWatched)
+        assertEquals("v1-beta", result.app.versionName)
+        assertEquals("old", database.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
+    fun failedGitHubSearchCanBeReplacedWithoutShowingAnOlderResult() = runBlocking {
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        search.handleEvent(SearchViewEvent.OnSearchEnter("Missing/Repo"))
+        search.awaitSearch()
+        assertEquals(SearchStatus.GitHubError("Missing/Repo"), search.viewState.searchStatus)
+        search.handleEvent(SearchViewEvent.OnSearchEnter("Slow/Feed"))
+        withTimeout(5_000) {
+            while (search.viewState.searchQuery != "Slow/Feed") {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        search.handleEvent(SearchViewEvent.SearchQueryChange("New input"))
+        pendingFeed.complete(emptyList())
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(SearchStatus.Add, search.viewState.searchStatus)
+        assertEquals("New input", search.viewState.searchQuery)
+    }
+
+    private suspend fun SearchViewModel.awaitSearch() {
+        withTimeout(5_000) {
+            while (viewState.searchStatus == SearchStatus.Loading) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
         }
     }
 
@@ -199,7 +287,7 @@ class AccountSelectionViewModelTest {
         search.handleEvent(SearchViewEvent.SearchQueryChange("Other/Repo"))
         tokenProvider.releaseFirst.countDown()
         awaitSearchAccount(search, firstAccount, timeoutMillis = 10_000)
-        assertEquals(null, search.viewState.gitHubDialog)
+        assertEquals(SearchStatus.Add, search.viewState.searchStatus)
         assertEquals("Other/Repo", search.viewState.searchQuery)
     }
 
@@ -210,13 +298,14 @@ class AccountSelectionViewModelTest {
         viewModelStore.put("search", search)
         search.handleEvent(SearchViewEvent.OnSearchEnter("""{"apps":[{"url":"unsupported"}]}"""))
         withTimeout(5_000) {
-            while (search.viewState.gitHubDialog == null) {
+            while (search.viewState.searchStatus !is SearchStatus.GitHubDialog) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 delay(10)
             }
         }
         val context = ApplicationProvider.getApplicationContext<Context>()
-        assertEquals(context.getString(R.string.github_invalid), search.viewState.gitHubDialog?.message)
+        val dialog = search.viewState.searchStatus as SearchStatus.GitHubDialog
+        assertEquals(GitHubDialogState.Entry("", context.getString(R.string.github_invalid)), dialog.state)
         assertEquals("", search.viewState.searchQuery)
         assertTrue(tokenProvider.requestedAccounts.isEmpty())
     }

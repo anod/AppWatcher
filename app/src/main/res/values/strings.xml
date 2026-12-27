@@ -89,11 +89,11 @@
     </string-array>
 
     <string name="navdrawer_item_add">Add</string>
-    <string name="github_add">Add GitHub repository</string>
-    <string name="github_input">Repository or Obtainium link</string>
-    <string name="github_hint">Enter owner/repo or a public GitHub URL, one per line. Tracks all releases, including prereleases.</string>
-    <string name="github_import">Choose Obtainium JSON</string>
-    <string name="github_import_preview">Only GitHub repositories are imported. Skipped %1$d unsupported or duplicate entries.</string>
+    <string name="github_review">Import from GitHub</string>
+    <string name="github_input">Owner/repo or link</string>
+    <string name="github_import">Import from Obtainium</string>
+    <string name="github_import_count">Add (%1$d)</string>
+    <string name="github_import_preview">Skipped: %1$d (unsupported or duplicate)</string>
     <string name="github_invalid">No valid GitHub repositories found.</string>
     <string name="github_add_failed">Could not read the release feed. Check the repository and your connection.</string>
     <string name="github_add_result">Added: %1$d. Already watched: %2$d. Failed or skipped: %3$d.</string>
@@ -136,7 +136,6 @@
     <string name="tags">Tags</string>
     <string name="no_apps_with_this_tag">No apps with this tag</string>
     <string name="add_apps">Add apps</string>
-    <string name="add_sources_hint">Search by name or paste a link above. You can also choose a source.</string>
     <string name="add_submit">Submit name or link</string>
     <string name="add_play_store">Play Store</string>
     <string name="add_play_hint">App name, package ID or Play Store link</string>

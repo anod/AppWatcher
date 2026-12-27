@@ -9,12 +9,13 @@ import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppListItem
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.packageToApp
-import com.anod.appwatcher.github.GITHUB_PREFIX
 import com.anod.appwatcher.installed.InstalledTaskWorker
 import com.anod.appwatcher.model.AppListFilter
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.PackageStateProvider
 import com.anod.appwatcher.utils.stateFor
 import info.anodsplace.applog.AppLog
@@ -186,12 +187,14 @@ class WatchListPagingSource(
                     lockedFilterQuery,
                     database.apps()
                 )
-                val installedPackageStates = packageStates.load(databaseRows.mapNotNull { row ->
-                    row.packageName.takeUnless { it.startsWith(GITHUB_PREFIX) }
-                })
+                val packages = databaseRows.asSequence().map { it.packageName }.filter { AppSource.fromId(it) == AppSource.PlayStore }
+                val installedPackageStates = packageStates.load(packages.toList())
                 val rows = databaseRows
                     .mapIndexed { index, row ->
-                        val packageState = installedPackageStates.stateFor(row.packageName)
+                        val packageState = when (AppSource.fromId(row.packageName)) {
+                            AppSource.PlayStore -> installedPackageStates.stateFor(row.packageName)
+                            AppSource.GitHub -> PackageState.NotInstalled
+                        }
                         AppListSnapshotRow(
                             databaseRow = row,
                             packageInfo = packageState.packageInfo,

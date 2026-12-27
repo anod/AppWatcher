@@ -1,7 +1,6 @@
 package com.anod.appwatcher.github
 
 import android.net.Uri
-import com.anod.appwatcher.database.entities.App
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -11,8 +10,6 @@ import kotlinx.serialization.json.JsonPrimitive
 // A slash cannot occur in an Android package name. Keep both watchlist keys stable across backups.
 internal const val GITHUB_PREFIX = "github:"
 
-internal val App.isGitHub: Boolean get() = appId.startsWith(GITHUB_PREFIX)
-
 internal class GitHubRepository private constructor(val name: String) {
     val id = GITHUB_PREFIX + name.lowercase()
     val releasesUrl = "https://github.com/$name/releases"
@@ -21,22 +18,24 @@ internal class GitHubRepository private constructor(val name: String) {
     fun releaseUrl(tag: String): String = if (tag.isEmpty()) releasesUrl else "$releasesUrl/tag/${Uri.encode(tag)}"
 
     companion object {
+        fun fromId(id: String): GitHubRepository? = if (id.startsWith(GITHUB_PREFIX)) parse(id.removePrefix(GITHUB_PREFIX)) else null
+
         private val repository = Regex(
-            """(?:https://github\.com/)?([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})(?:/releases(?:\.atom|/tag/[^?#]+)?)?/?""",
+            """(?:https://github\.com/)?([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})(?:/releases(?:\.atom|/latest|/tag/[^?#]+)?)?/?""",
             RegexOption.IGNORE_CASE
         )
 
         fun parse(input: String): GitHubRepository? {
-            val match = repository.matchEntire(input.trim()) ?: return null
+            val text = input.trim()
+            val url = text.startsWith("https://github.com/", ignoreCase = true)
+            val path = if (url) text.substringBefore('?').substringBefore('#').removeSuffix(".git") else text
+            val match = repository.matchEntire(path) ?: return null
             val (owner, repo) = match.destructured
             if (repo == "." || repo == "..") return null
             return GitHubRepository("$owner/$repo")
         }
     }
 }
-
-internal val App.gitHubReleaseUrl: String?
-    get() = if (isGitHub) GitHubRepository.parse(appId.removePrefix(GITHUB_PREFIX))?.releaseUrl(versionName) else null
 
 internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int)
 
@@ -49,9 +48,6 @@ internal fun isRepositoryInput(text: String): Boolean =
             line.startsWith("https://github.com/", ignoreCase = true) ||
             GitHubRepository.parse(line) != null
     }
-
-internal fun sharedRepositories(text: String): String? =
-    if (isRepositoryInput(text)) parseRepositories(text).repositories.joinToString("\n") { it.name } else null
 
 private const val OBTAINIUM_REDIRECT = "https://apps.obtainium.imranr.dev/redirect?r="
 

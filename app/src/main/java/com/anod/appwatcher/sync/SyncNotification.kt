@@ -12,7 +12,7 @@ import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.NotificationActivity
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
-import com.anod.appwatcher.github.GITHUB_PREFIX
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.color.DynamicColors
 import info.anodsplace.context.ApplicationContext
@@ -155,7 +155,7 @@ class SyncNotification(private val context: ApplicationContext, private val noti
         builder.setContentText(Html.parse(changes))
         builder.setStyle(NotificationCompat.BigTextStyle().bigText(Html.parse(changes)))
 
-        if (!update.packageName.startsWith(GITHUB_PREFIX)) {
+        if (update.source == AppSource.PlayStore) {
             val playIntent = NotificationActivity.intent(
                 Uri.parse("com.anod.appwatcher://play/" + update.packageName),
                 NotificationActivity.ACTION_PLAY_STORE,

@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -72,7 +73,6 @@ import com.anod.appwatcher.compose.SearchTopBarEvent
 import com.anod.appwatcher.compose.SearchTopBarState
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.github.isRepositoryInput
-import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.AppIconLoader
@@ -89,14 +89,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import org.koin.java.KoinJavaComponent
-
-fun SceneNavKey.Search.toViewState() = SearchViewState(
-    searchQuery = this.keyword,
-    initiateSearch = this.initiateSearch,
-    isPackageSearch = this.isPackageSearch,
-    isShareSource = this.isShareSource,
-    hasFocus = this.focus
-)
 
 @Composable
 fun SearchResultsScreenScene(
@@ -127,12 +119,16 @@ fun SearchResultsScreenScene(
             navigateBack = navigateBack,
             navigateTo = navigateTo
         )
-        screenState.gitHubDialog?.let { dialog ->
-            GitHubDialog(
-                initialState = dialog,
-                onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissGitHub) },
-                onSuccess = navigateBack
-            )
+        val status = screenState.searchStatus
+        if (status is SearchStatus.GitHubDialog) {
+            key(status.state) {
+                GitHubDialog(
+                    initialState = status.state,
+                    onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissGitHub) },
+                    onSearch = { viewModel.handleEvent(SearchViewEvent.SearchGitHub(it)) },
+                    onSuccess = navigateBack
+                )
+            }
         }
     }
 }
@@ -178,7 +174,7 @@ fun SearchResultsScreen(
                 state = SearchTopBarState(
                     title = stringResource(R.string.add_apps),
                     showSearch = true,
-                    initialSearchFocus = !screenState.initiateSearch,
+                    initialSearchFocus = screenState.input is SearchInput.Edit,
                     searchQuery = screenState.searchQuery
                 ),
                 searchFocusRequester = focusRequester,
@@ -205,7 +201,10 @@ fun SearchResultsScreen(
             modifier = Modifier
                 .padding(paddingValues)
                 .fillMaxSize(),
-            contentAlignment = if (searchStatus is SearchStatus.DetailsAvailable || searchStatus is SearchStatus.SearchList) Alignment.TopStart else Alignment.Center
+            contentAlignment = when (searchStatus) {
+                is SearchStatus.DetailsAvailable, is SearchStatus.GitHubResult, is SearchStatus.SearchList -> Alignment.TopStart
+                else -> Alignment.Center
+            }
         ) {
             when (searchStatus) {
                 SearchStatus.Loading -> {
@@ -214,9 +213,25 @@ fun SearchResultsScreen(
                 is SearchStatus.DetailsAvailable -> {
                     SearchSingleResult(searchStatus.listItem, onEvent = onEvent, appIconLoader = appIconLoader)
                 }
+                is SearchStatus.GitHubResult -> MarketAppItem(
+                    app = searchStatus.app,
+                    onClick = { onEvent(SearchViewEvent.SelectApp(searchStatus.app)) },
+                    isWatched = searchStatus.isWatched,
+                    isInstalled = false,
+                    appIconLoader = appIconLoader
+                )
+                is SearchStatus.GitHubError -> Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(stringResource(R.string.github_add_failed), textAlign = TextAlign.Center)
+                    Button(onClick = { onEvent(SearchViewEvent.SearchGitHub(searchStatus.query)) }) {
+                        Text(stringResource(R.string.retry))
+                    }
+                }
                 is SearchStatus.Error -> RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) })
                 is SearchStatus.NoNetwork -> RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) })
-                SearchStatus.Add -> AddSources(screenState.searchQuery, playSearch, onEvent)
+                SearchStatus.Add, is SearchStatus.GitHubDialog -> AddSources(screenState.searchQuery, playSearch, onEvent)
                 is SearchStatus.SearchList -> {
                     val pagingData = remember(searchStatus.query, searchStatus.generation) { pagingDataFlow(searchStatus.query) }
                     val items = pagingData.collectAsLazyPagingItems()
@@ -280,12 +295,7 @@ private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (Search
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(stringResource(R.string.add_apps), style = MaterialTheme.typography.headlineSmall)
-        Text(
-            text = if (noResults) stringResource(R.string.no_result_found, query) else stringResource(R.string.add_sources_hint),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(bottom = 8.dp)
-        )
+        if (noResults) Text(stringResource(R.string.no_result_found, query))
         SourceButton(
             icon = Icons.Default.Shop2,
             title = stringResource(R.string.add_play_store),
@@ -462,7 +472,7 @@ private fun SearchSingleResultPreview() {
     AppTheme {
         SearchResultsScreen(
             screenState = SearchViewState(
-                searchQuery = "info.anodsplace.appwatcher", searchStatus = SearchStatus.DetailsAvailable(
+                input = SearchInput.PlayStore.Package("info.anodsplace.appwatcher"), searchStatus = SearchStatus.DetailsAvailable(
                     listItem = ListItem(
                         document = doc,
                         app = app,

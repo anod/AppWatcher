@@ -2,7 +2,6 @@ package com.anod.appwatcher
 
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -15,11 +14,16 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.github.GitHubRelease
+import com.anod.appwatcher.github.GitHubWatchList
+import java.time.Instant
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
+import org.koin.java.KoinJavaComponent.getKoin
 
 /**
  * Composes and measures every Material3 `TextField` surface of the app on a real device.
@@ -60,18 +64,32 @@ class SearchSurfacesUiTest {
         val field = compose.onNode(hasSetTextAction())
         compose.onNodeWithText(text(R.string.add_play_store)).performClick()
         field.assertIsFocused()
-        field.performTextReplacement("https://github.com/Owner/Project/releases.atom")
-        compose.onNodeWithText(text(R.string.add_play_store)).assertIsNotEnabled()
-        field.performImeAction()
-        waitForText(text(R.string.github_add))
-        compose.onNode(hasSetTextAction() and hasText("Owner/Project") and hasAnyAncestor(isDialog())).assertExists()
-        compose.onNodeWithText(text(android.R.string.cancel)).performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        val koin = getKoin()
+        val original = koin.get<GitHubWatchList>()
+        val fake = GitHubWatchList(koin.get<AppsDatabase>()) { repo ->
+            listOf(GitHubRelease("v1.2", Instant.EPOCH, "Notes for ${repo.name}"))
+        }
+        koin.declare(fake)
+        try {
+            field.performTextReplacement("https://github.com/Owner/Project/releases.atom")
+            compose.onNodeWithText(text(R.string.add_play_store)).assertIsNotEnabled()
+            field.performImeAction()
+            waitForText(compose.activity.getString(R.string.github_version, "v1.2"))
+            compose.onNode(isDialog()).assertDoesNotExist()
+            compose.onNode(hasText("Owner/Project") and !hasSetTextAction()).performClick()
+            waitForText("Notes for Owner/Project")
+            compose.onNodeWithContentDescription(text(R.string.back)).performClick()
+            waitForText("Owner/Project")
 
-        field.performTextReplacement("""{"apps":[{"url":"https://github.com/Other/Repo"}]}""")
-        compose.onNodeWithContentDescription(text(R.string.add_submit)).performClick()
-        waitForText("Other/Repo")
-        assertTextExists(text(R.string.github_import))
+            field.performTextReplacement("""{"apps":[{"url":"https://github.com/Other/Repo"},{"url":"https://github.com/Two/Apps"}]}""")
+            compose.onNodeWithContentDescription(text(R.string.add_submit)).performClick()
+            waitForText(text(R.string.github_review))
+            assertTextExists(compose.activity.getString(R.string.github_import_count, 2))
+            compose.onNodeWithText("Other/Repo").performClick()
+            assertTextExists(compose.activity.getString(R.string.github_import_count, 1))
+        } finally {
+            koin.declare(original)
+        }
     }
 
     @Test

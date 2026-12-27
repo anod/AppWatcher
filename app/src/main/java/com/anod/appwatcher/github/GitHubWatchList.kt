@@ -21,30 +21,67 @@ import kotlinx.coroutines.coroutineScope
 internal class GitHubWatchList(private val database: AppsDatabase, private val feed: GitHubFeed) {
     data class Result(val updates: List<UpdatedApp>, val unavailable: Int)
 
+    private sealed interface FeedResult {
+        data class Loaded(val app: App, val releases: List<GitHubRelease>) : FeedResult
+        data object Unavailable : FeedResult
+    }
+
+    // Keep release notes out of the navigation bundle. Only reuse the exact search result, never a later search.
+    @Volatile
+    private var lastSearch: FeedResult.Loaded? = null
+
+    suspend fun search(repository: GitHubRepository): App {
+        val releases = feed.load(repository)
+        val app = repository.toApp().withReleases(releases, initial = true)
+        lastSearch = FeedResult.Loaded(app, releases)
+        return app
+    }
+
+    suspend fun previewChanges(app: App): List<AppChange> {
+        val releases = previewReleases(app)
+        return releases.mapIndexed { index, release -> release.toChange(app.appId, releases.size - index) }
+    }
+
+    private suspend fun previewReleases(app: App): List<GitHubRelease> {
+        val cached = lastSearch
+        if (cached?.app === app) return cached.releases
+        return loadFeed(app).also { lastSearch = FeedResult.Loaded(app, it) }
+    }
+
+    suspend fun addPreview(app: App): Boolean {
+        val existing = database.apps().loadApp(app.appId)
+        if (existing != null && existing.status != App.STATUS_DELETED) return false
+        return add(app.copy(versionNumber = 0), existing, previewReleases(app))
+    }
+
     suspend fun add(repository: GitHubRepository): Boolean {
         val existing = database.apps().loadApp(repository.id)
         if (existing != null && existing.status != App.STATUS_DELETED) return false
-        val releases = feed.load(repository)
+        return add(repository.toApp(), existing, feed.load(repository))
+    }
+
+    private fun GitHubRepository.toApp() = App(
+        rowId = -1,
+        appId = id,
+        packageName = id,
+        versionNumber = 0,
+        versionName = "",
+        title = name,
+        creator = name.substringBefore('/'),
+        iconUrl = "https://github.com/${name.substringBefore('/')}.png?size=128",
+        status = App.STATUS_NORMAL,
+        uploadDate = "",
+        price = Price("", "", 0),
+        detailsUrl = releasesUrl,
+        uploadTime = 0L,
+        appType = "github",
+        syncTime = 0L,
+        recentFlag = false
+    )
+
+    private suspend fun add(app: App, existing: App?, releases: List<GitHubRelease>): Boolean {
         return database.withTransaction {
-            if (database.apps().loadApp(repository.id) != existing) return@withTransaction false
-            val app = App(
-                rowId = existing?.rowId ?: -1,
-                appId = repository.id,
-                packageName = repository.id,
-                versionNumber = 0,
-                versionName = "",
-                title = repository.name,
-                creator = repository.name.substringBefore('/'),
-                iconUrl = "https://github.com/${repository.name.substringBefore('/')}.png?size=128",
-                status = App.STATUS_NORMAL,
-                uploadDate = "",
-                price = Price("", "", 0),
-                detailsUrl = repository.releasesUrl,
-                uploadTime = 0L,
-                appType = "github",
-                syncTime = 0L,
-                recentFlag = false
-            )
+            if (database.apps().loadApp(app.appId) != existing) return@withTransaction false
             val rowId = if (existing == null) AppListTable.Queries.insertInTransaction(app, database).toInt() else existing.rowId
             check(rowId > 0)
             database.changelog().deleteForApp(app.appId)
@@ -61,11 +98,11 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
             val results = coroutineScope {
                 batch.map { app -> async { loadReleases(app) } }.awaitAll()
             }
-            unavailable += results.count { it == null }
-            if (results.all { it == null }) continue
+            val loaded = results.filterIsInstance<FeedResult.Loaded>()
+            unavailable += results.count { it == FeedResult.Unavailable }
+            if (loaded.isEmpty()) continue
             database.withTransaction {
-                batch.forEachIndexed { index, app ->
-                    val releases = results[index] ?: return@forEachIndexed
+                for ((app, releases) in loaded) {
                     applyReleases(app, releases, lastUpdatesViewed)?.let(updates::add)
                 }
             }
@@ -73,12 +110,16 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         return Result(updates, unavailable)
     }
 
-    private suspend fun loadReleases(app: App): List<GitHubRelease>? = try {
-        val repo = GitHubRepository.parse(app.appId.removePrefix(GITHUB_PREFIX)) ?: throw IOException("Invalid repository")
-        feed.load(repo)
+    private suspend fun loadFeed(app: App): List<GitHubRelease> {
+        val repo = GitHubRepository.fromId(app.appId) ?: throw IOException("Invalid repository")
+        return feed.load(repo)
+    }
+
+    private suspend fun loadReleases(app: App): FeedResult = try {
+        FeedResult.Loaded(app, loadFeed(app))
     } catch (e: IOException) {
         AppLog.w("Cannot refresh GitHub feed for row ${app.rowId}: ${e.javaClass.simpleName}", "UpdateCheck")
-        null
+        FeedResult.Unavailable
     }
 
     private suspend fun applyReleases(app: App, releases: List<GitHubRelease>, lastUpdatesViewed: Boolean): UpdatedApp? {
@@ -120,22 +161,29 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         // Git tags have no integer version code. Assign local sequence numbers for the changelog join.
         var code = startCode
         for (release in releases.asReversed()) {
-            val change = AppChange(app.appId, ++code, release.tag, release.notes, date.format(release.updated), false)
+            val change = release.toChange(app.appId, ++code)
             AppListTable.Queries.insertChangelogInTransaction(change.contentValues, app.rowId.toLong(), database)
         }
     }
 
-    private suspend fun save(app: App, releases: List<GitHubRelease>, initial: Boolean): App {
-        saveChanges(app, releases, app.versionNumber)
+    private fun GitHubRelease.toChange(appId: String, version: Int) =
+        AppChange(appId, version, tag, notes, date.format(updated), false)
+
+    private fun App.withReleases(releases: List<GitHubRelease>, initial: Boolean): App {
         val latest = releases.firstOrNull()
-        val updated = app.copy(
-            versionNumber = app.versionNumber + releases.size,
+        return copy(
+            versionNumber = versionNumber + releases.size,
             versionName = latest?.tag.orEmpty(),
             uploadTime = latest?.updated?.toEpochMilli() ?: 0L,
             uploadDate = latest?.let { date.format(it.updated) }.orEmpty(),
             status = if (initial) App.STATUS_NORMAL else App.STATUS_UPDATED,
             syncTime = if (initial) 0L else System.currentTimeMillis()
         )
+    }
+
+    private suspend fun save(app: App, releases: List<GitHubRelease>, initial: Boolean): App {
+        saveChanges(app, releases, app.versionNumber)
+        val updated = app.withReleases(releases, initial)
         check(database.apps().update(updated) == 1)
         return updated
     }

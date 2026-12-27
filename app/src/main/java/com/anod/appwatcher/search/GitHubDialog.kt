@@ -3,12 +3,22 @@ package com.anod.appwatcher.search
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,9 +27,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.anod.appwatcher.R
 import com.anod.appwatcher.compose.rememberViewModeStoreOwner
@@ -29,7 +43,7 @@ import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
 import info.anodsplace.permissions.AppPermissions
 
 @Composable
-internal fun GitHubDialog(initialState: GitHubDialogState, onDismiss: () -> Unit, onSuccess: () -> Unit) {
+internal fun GitHubDialog(initialState: GitHubDialogState, onDismiss: () -> Unit, onSearch: (String) -> Unit, onSuccess: () -> Unit) {
     val viewModel = viewModel(viewModelStoreOwner = rememberViewModeStoreOwner()) { GitHubDialogViewModel(initialState) }
     val state by viewModel.viewStates.collectAsState()
     val context = LocalContext.current
@@ -50,46 +64,93 @@ internal fun GitHubDialog(initialState: GitHubDialogState, onDismiss: () -> Unit
             }
         }
     }
-    GitHubDialogContent(state, onDismiss, viewModel::handleEvent)
+    GitHubDialogContent(state, onDismiss, onSearch, viewModel::handleEvent)
 }
 
 @Composable
-private fun GitHubDialogContent(state: GitHubDialogState, onDismiss: () -> Unit, onEvent: (GitHubDialogEvent) -> Unit) {
+private fun GitHubDialogContent(state: GitHubDialogState, onDismiss: () -> Unit, onSearch: (String) -> Unit, onEvent: (GitHubDialogEvent) -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onEvent(GitHubDialogEvent.ImportObtainium(uri))
     }
+    val allWatched = state is GitHubDialogState.Review && state.allWatched
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.github_add)) },
+        title = { Text(stringResource(if (state is GitHubDialogState.Review) R.string.github_review else R.string.add_github)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(stringResource(R.string.github_hint))
-                OutlinedTextField(
-                    value = state.text,
-                    onValueChange = { onEvent(GitHubDialogEvent.Input(it)) },
-                    label = { Text(stringResource(R.string.github_input)) },
-                    enabled = !state.busy,
-                    maxLines = 5
-                )
-                TextButton(
-                    onClick = { picker.launch(arrayOf("application/json", "text/plain")) },
-                    enabled = !state.busy
-                ) {
-                    Text(stringResource(R.string.github_import))
+            when (state) {
+                is GitHubDialogState.Reading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                is GitHubDialogState.Review -> RepositorySelection(state, onEvent)
+                is GitHubDialogState.Entry -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = state.text,
+                        onValueChange = { onEvent(GitHubDialogEvent.Input(it)) },
+                        label = { Text(stringResource(R.string.github_input)) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { if (state.text.isNotBlank()) onSearch(state.text) })
+                    )
+                    TextButton(onClick = { picker.launch(arrayOf("application/json", "text/plain")) }) {
+                        Text(stringResource(R.string.github_import))
+                    }
+                    if (state.message.isNotEmpty()) Text(state.message, style = MaterialTheme.typography.bodySmall)
                 }
-                if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                state.message?.let { Text(it) }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onEvent(GitHubDialogEvent.Add) }, enabled = !state.busy && state.text.isNotBlank()) {
-                Text(stringResource(R.string.menu_add))
+            when (state) {
+                is GitHubDialogState.Reading -> Unit
+                is GitHubDialogState.Entry -> Button(onClick = { onSearch(state.text) }, enabled = state.text.isNotBlank()) {
+                    Text(stringResource(R.string.search_action))
+                }
+                is GitHubDialogState.Review -> if (allWatched) {
+                    TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+                } else {
+                    Button(onClick = { onEvent(GitHubDialogEvent.Add) }, enabled = !state.busy && state.selected.isNotEmpty()) {
+                        Text(stringResource(R.string.github_import_count, state.selected.size))
+                    }
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
+            if (!allWatched) {
+                TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
             }
         }
     )
+}
+
+@Composable
+private fun RepositorySelection(state: GitHubDialogState.Review, onEvent: (GitHubDialogEvent) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+            items(state.repositories, key = { it.id }) { repo ->
+                val watched = repo.id in state.watched
+                val checked = watched || repo.id in state.selected
+                val enabled = !watched && !state.busy
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .toggleable(
+                            value = checked,
+                            enabled = enabled,
+                            role = Role.Checkbox,
+                            onValueChange = { onEvent(GitHubDialogEvent.Toggle(repo.id)) }
+                        )
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
+                    Column {
+                        Text(repo.name, style = MaterialTheme.typography.bodyMedium)
+                        if (watched) Text(stringResource(R.string.watching), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state.message.isNotEmpty()) Text(state.message, style = MaterialTheme.typography.bodySmall)
+    }
 }

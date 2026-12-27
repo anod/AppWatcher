@@ -6,6 +6,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.database.entities.AppSource
+import com.anod.appwatcher.database.entities.source
+import com.anod.appwatcher.database.entities.webUrl
+import com.anod.appwatcher.search.GitHubDialogState
+import com.anod.appwatcher.search.SearchInput
+import com.anod.appwatcher.search.importPreview
 import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.sync.UpdateCheckHarness
 import finsky.protos.Details
@@ -47,10 +53,11 @@ class GitHubReleaseTest {
         val app = """{"id":"org.example","url":"https://github.com/Owner/Project","additionalSettings":"{}"}"""
         val array = """[$app,{"url":"https://f-droid.org/packages/example"}]"""
         val link = "obtainium://app/${Uri.encode(app)}"
-        assertEquals(repo.name, sharedRepositories("obtainium://apps/${Uri.encode(array)}"))
-        assertEquals(repo.name, sharedRepositories("obtainium://add?url=${Uri.encode("https://github.com/Owner/Project")}"))
-        assertEquals(repo.name, sharedRepositories("https://apps.obtainium.imranr.dev/redirect?r=$link"))
-        assertEquals(null, sharedRepositories("https://play.google.com/store/apps/details?id=example.app"))
+        val expected = SearchInput.GitHub(repo.name)
+        assertEquals(expected, SearchInput.shared("obtainium://apps/${Uri.encode(array)}", ""))
+        assertEquals(expected, SearchInput.shared("obtainium://add?url=${Uri.encode("https://github.com/Owner/Project")}", ""))
+        assertEquals(expected, SearchInput.shared("https://apps.obtainium.imranr.dev/redirect?r=$link", ""))
+        assertEquals(SearchInput.PlayStore.Package("example.app"), SearchInput.shared("https://play.google.com/store/apps/details?id=example.app", ""))
         for (input in listOf(array, """{"schemaVersion":2,"apps":$array}""", link, "https://apps.obtainium.imranr.dev/redirect?r=$link")) {
             val parsed = parseRepositories(input)
             assertEquals(repo.feedUrl, parsed.repositories.single().feedUrl)
@@ -59,6 +66,30 @@ class GitHubReleaseTest {
         assertEquals(repo.id, mixed.repositories.single().id)
         assertEquals(2, mixed.skipped)
         assertTrue(parseRepositories("https://github.com/../repo\nhttps://github.com/user/../\n{invalid").repositories.isEmpty())
+    }
+
+    @Test
+    fun obtainiumPreviewSelectsOnlyNewOrRemovedRepositories() = runBlocking {
+        assertTrue(harness.gitHub.add(repo))
+        val input = parseRepositories("""{"schemaVersion":2,"apps":[{"url":"https://github.com/owner/project"},{"url":"https://github.com/New/Repo"}]}""")
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val preview = input.importPreview(context, db) as GitHubDialogState.Review
+        assertEquals(setOf(repo.id), preview.watched)
+        assertEquals(setOf("github:new/repo"), preview.selected)
+        assertTrue(preview.message.isEmpty())
+        db.apps().updateStatus(requireNotNull(db.apps().loadApp(repo.id)).rowId, App.STATUS_DELETED)
+        val removed = input.importPreview(context, db) as GitHubDialogState.Review
+        assertEquals(setOf(repo.id, "github:new/repo"), removed.selected)
+    }
+
+    @Test
+    fun malformedGitHubIdentityNeverFallsBackToPlayStore() = runBlocking {
+        val preview = harness.gitHub.search(repo)
+        val invalid = preview.copy(appId = "github:missing-repository")
+        assertEquals(AppSource.GitHub, invalid.source)
+        assertEquals(null, invalid.webUrl)
+        val play = preview.copy(appId = "example.app", packageName = "example.app")
+        assertEquals("https://play.google.com/store/apps/details?id=example.app", play.webUrl)
     }
 
     @Test
@@ -82,6 +113,25 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun searchPreviewsTheFeedWithoutWatchingAndReusesItForTheFirstBaseline() = runBlocking {
+        var loads = 0
+        val watchList = GitHubWatchList(db) {
+            loads++
+            listOf(stable.copy(tag = "v2-beta"), stable)
+        }
+        val preview = watchList.search(repo)
+        assertEquals("v2-beta", preview.versionName)
+        assertEquals(listOf("v2-beta", "v1"), watchList.previewChanges(preview).map { it.versionName })
+        assertEquals(null, db.apps().loadApp(repo.id))
+        assertTrue(db.changelog().ofApp(repo.id).isEmpty())
+        assertTrue(watchList.addPreview(preview))
+        assertFalse(watchList.addPreview(preview))
+        assertEquals(1, loads)
+        assertEquals(2, db.apps().loadApp(repo.id)?.versionNumber)
+        assertEquals(listOf("v2-beta", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
+    }
+
+    @Test
     fun firstFetchIsBaselineAndSubsequentReleasesAppearOnceWithoutPlayAccount() = runBlocking {
         harness.preferences.account = null
         assertTrue(harness.gitHub.add(repo))
@@ -93,7 +143,7 @@ class GitHubReleaseTest {
         assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
         val item = AppListTable.Queries.loadAppList(0, "", db.apps()).first().single()
         assertEquals(App.STATUS_UPDATED, item.app.status)
-        assertEquals("https://github.com/owner/project/releases/tag/v3-beta", item.app.gitHubReleaseUrl)
+        assertEquals("https://github.com/owner/project/releases/tag/v3-beta", item.app.webUrl)
         assertEquals("Preview", item.changeDetails)
         assertEquals(listOf("v3-beta", "v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
         assertEquals(1, harness.notifications.posted.size)
