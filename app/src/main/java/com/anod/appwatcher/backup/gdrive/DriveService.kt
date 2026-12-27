@@ -47,18 +47,21 @@ class DriveService(private val credential: HttpRequestInitializer, private val a
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     /**
-     * Runs one blocking Drive call on the service thread. Socket I/O, JSON parsing and gzip decoding
-     * ignore interrupts, so cancelling the call also disconnects the connections it opened. The call
-     * then fails with an IOException, which is reported as the cancellation that caused it.
+     * Builds a Drive client for one blocking call and runs the call on the service thread, because
+     * callers such as [DriveIdFile.getId] run on the main thread. Socket I/O, JSON parsing and gzip
+     * decoding ignore interrupts, so cancelling the call also disconnects the connections it opened.
+     * The call then fails with an IOException, which is reported as the cancellation that caused it.
      */
     private suspend fun <T> execute(request: (Drive) -> T): T {
         val connections = CallConnections(DefaultConnectionFactory())
-        val drive = Drive.Builder(NetHttpTransport.Builder().setConnectionFactory(connections).build(), GsonFactory.getDefaultInstance(), credential)
-            .setApplicationName(appName)
-            .build()
         return try {
             coroutineScope {
-                val call = async(dispatcher) { runInterruptible { request(drive) } }
+                val call = async(dispatcher) {
+                    val drive = Drive.Builder(NetHttpTransport.Builder().setConnectionFactory(connections).build(), GsonFactory.getDefaultInstance(), credential)
+                        .setApplicationName(appName)
+                        .build()
+                    runInterruptible { request(drive) }
+                }
                 try {
                     call.await()
                 } catch (e: CancellationException) {
