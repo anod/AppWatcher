@@ -123,17 +123,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
         if (dialog !is GitHubDialogState.Review || dialog.busy || dialog.selected.isEmpty()) return
         viewState = dialog.copy(busy = true, message = "")
         viewModelScope.launch {
-            val failed = mutableListOf<String>()
-            var added = 0
-            var duplicates = 0
-            for (repository in dialog.repositories) {
-                if (repository.id !in dialog.selected) continue
-                try {
-                    if (gitHubWatchList.add(repository)) added++ else duplicates++
-                } catch (_: IOException) {
-                    failed.add(repository.id)
-                }
-            }
+            val (added, duplicates, failed) = gitHubWatchList.addAll(dialog.repositories.filter { it.id in dialog.selected })
             val message = when {
                 dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.github_add_failed)
                 added == 0 && failed.isEmpty() -> context.getString(R.string.app_already_added)
@@ -144,7 +134,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
             } else {
                 viewState = dialog.copy(
                     selected = failed.toPersistentSet(),
-                    watched = (dialog.watched + (dialog.selected - failed.toSet())).toPersistentSet(),
+                    watched = (dialog.watched + (dialog.selected - failed)).toPersistentSet(),
                     message = message
                 )
             }

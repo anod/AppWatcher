@@ -146,9 +146,9 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             viewModelScope.launch {
                 if (viewState.account == null && database.apps().hasGitHubApps()) {
                     if (prefs.useAutoSync) scheduleRefresh()
-                } else {
-                    requestDeviceRegistration()
+                    if (!database.apps().hasPlayStoreApps()) return@launch
                 }
+                requestDeviceRegistration()
             }
         }
     }

@@ -6,11 +6,14 @@ import java.io.InputStream
 import java.time.Instant
 import java.time.format.DateTimeParseException
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
 
@@ -23,13 +26,23 @@ internal fun interface GitHubFeed {
 internal class AtomGitHubFeed(client: OkHttpClient, cache: Cache) : GitHubFeed {
     private val http = client.newBuilder().cache(cache).followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
 
-    override suspend fun load(repository: GitHubRepository): List<GitHubRelease> = withContext(Dispatchers.IO) {
+    override suspend fun load(repository: GitHubRepository): List<GitHubRelease> = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder().url(repository.feedUrl).header("Accept", "application/atom+xml").build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IOException("GitHub HTTP ${response.code}")
-            if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("GitHub feed too large")
-            parseReleases(response.body.byteStream())
-        }
+        val call = http.newCall(request)
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
+
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resumeWith(runCatching { response.use(::readFeed) })
+            }
+        })
+    }
+
+    private fun readFeed(response: Response): List<GitHubRelease> {
+        if (!response.isSuccessful) throw IOException("GitHub HTTP ${response.code}")
+        if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("GitHub feed too large")
+        return parseReleases(response.body.byteStream())
     }
 }
 

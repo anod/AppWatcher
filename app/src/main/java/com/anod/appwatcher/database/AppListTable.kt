@@ -80,6 +80,9 @@ interface AppListTable {
     @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
     suspend fun hasGitHubApps(): Boolean
 
+    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} NOT GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
+    suspend fun hasPlayStoreApps(): Boolean
+
     @Update
     suspend fun update(app: App): Int
 

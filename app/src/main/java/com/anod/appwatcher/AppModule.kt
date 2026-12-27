@@ -110,7 +110,7 @@ fun createAppModule(): Module = module {
             }
             .build()
     }
-    factory {
+    single {
         UpdateCheck(
             context = get(),
             packageStates = get(),

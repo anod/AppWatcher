@@ -76,6 +76,26 @@ class GitHubRefreshTest {
     }
 
     @Test
+    fun bulkImportBoundsParallelLoadsAndSeparatesDuplicatesFromFailures() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java).build()
+        try {
+            val repos = (1..9).map { requireNotNull(GitHubRepository.parse("owner/repo$it")) }
+            GitHubWatchList(db) { emptyList() }.add(repos.last())
+            val feed = PausedFeed(unavailableId = repos.first().id)
+            val importing = async { GitHubWatchList(db, feed).addAll(repos) }
+            feed.awaitBatch()
+            feed.resume()
+            assertEquals(GitHubWatchList.ImportResult(7, 1, setOf(repos.first().id)), importing.await())
+            assertEquals(4, feed.peak)
+            assertEquals(8, feed.requests)
+            assertEquals(8, db.apps().gitHubApps().size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun boundedRefreshKeepsSuccessfulResultsAndIgnoresUnwatchedRows() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java).build()
@@ -83,30 +103,43 @@ class GitHubRefreshTest {
             val baseline = GitHubWatchList(db) { emptyList() }
             repeat(9) { baseline.add(requireNotNull(GitHubRepository.parse("owner/repo$it"))) }
             val apps = db.apps().gitHubApps()
-            val started = CompletableDeferred<Unit>()
-            val resume = CompletableDeferred<Unit>()
-            var active = 0
-            var peak = 0
-            val watchList = GitHubWatchList(db) { repo ->
-                peak = maxOf(peak, ++active)
-                if (active == 4) started.complete(Unit)
-                resume.await()
-                active--
-                if (repo.id == apps[1].appId) throw IOException("Unavailable")
-                listOf(GitHubRelease("v2", Instant.EPOCH, "Release notes"))
-            }
+            val feed = PausedFeed(unavailableId = apps[1].appId)
+            val watchList = GitHubWatchList(db, feed)
             val refresh = async { watchList.refresh(apps, lastUpdatesViewed = true) }
-            withTimeout(5_000) { started.await() }
+            feed.awaitBatch()
             db.apps().updateStatus(apps.first().rowId, App.STATUS_DELETED)
-            resume.complete(Unit)
+            feed.resume()
             val result = refresh.await()
-            assertEquals(4, peak)
+            assertEquals(4, feed.peak)
             assertEquals(1, result.unavailable)
             assertEquals(7, result.updates.size)
             assertEquals(App.STATUS_DELETED, db.apps().loadAppRow(apps.first().rowId)?.status)
             assertTrue(watchList.refresh(db.apps().gitHubApps(), lastUpdatesViewed = true).updates.isEmpty())
         } finally {
             db.close()
+        }
+    }
+
+    private class PausedFeed(private val unavailableId: String) : GitHubFeed {
+        private val started = CompletableDeferred<Unit>()
+        private val gate = CompletableDeferred<Unit>()
+        private var active = 0
+        var peak = 0
+            private set
+        var requests = 0
+            private set
+
+        suspend fun awaitBatch() = withTimeout(5_000) { started.await() }
+        fun resume() = gate.complete(Unit)
+
+        override suspend fun load(repository: GitHubRepository): List<GitHubRelease> {
+            requests++
+            peak = maxOf(peak, ++active)
+            if (active == 4) started.complete(Unit)
+            gate.await()
+            active--
+            if (repository.id == unavailableId) throw IOException("Unavailable")
+            return listOf(GitHubRelease("v2", Instant.EPOCH, "Release notes"))
         }
     }
 }

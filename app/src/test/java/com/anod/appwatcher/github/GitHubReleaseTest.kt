@@ -17,8 +17,17 @@ import com.anod.appwatcher.sync.UpdateCheckHarness
 import finsky.protos.Details
 import java.io.IOException
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Cache
+import okhttp3.Call
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +36,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,16 +46,58 @@ class GitHubReleaseTest {
     private val stable = GitHubRelease("v1", Instant.parse("2026-06-01T10:00:00Z"), "First")
     private var releases = listOf(stable)
     private var unavailable: String? = null
+    private val refreshStarted = CompletableDeferred<Unit>()
+    private val resumeRefresh = CompletableDeferred<Unit>()
     private val harness = UpdateCheckHarness(ApplicationProvider.getApplicationContext()) {
+        if (it.id == "github:slow/feed") {
+            refreshStarted.complete(Unit)
+            resumeRefresh.await()
+        }
         if (it.id == unavailable) throw IOException("Unavailable")
         releases
     }
     private val db = harness.database
     private val manual = Data.Builder().putBoolean(UpdateCheck.EXTRAS_MANUAL, true).build()
+    private val lastSyncStop
+        get() = shadowOf(ApplicationProvider.getApplicationContext<Application>()).broadcastIntents.last { it.action == UpdateCheck.SYNC_STOP }
 
     @After
     fun tearDown() {
         harness.close()
+    }
+
+    @Test
+    fun cancellingAFeedLoadCancelsTheUnderlyingCall() = runBlocking {
+        val started = CompletableDeferred<Call>()
+        val release = CountDownLatch(1)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            started.complete(chain.call())
+            release.await(5, TimeUnit.SECONDS)
+            throw IOException("Test interceptor released")
+        }.build()
+        Cache(harness.context.cacheDir.resolve("test-feeds"), 1024L).use { cache ->
+            val request = async { AtomGitHubFeed(client, cache).load(repo) }
+            try {
+                val call = withTimeout(5_000) { started.await() }
+                request.cancelAndJoin()
+                assertTrue(call.isCanceled())
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun refreshingFeedsDoesNotReserveThePlaySession() = runBlocking {
+        GitHubWatchList(db) { releases }.add(requireNotNull(GitHubRepository.parse("Slow/Feed")))
+        val refresh = async { harness.updateCheck.perform(manual) }
+        try {
+            withTimeout(5_000) { refreshStarted.await() }
+            harness.coordinator.withUserInitiatedSession { }
+        } finally {
+            resumeRefresh.complete(Unit)
+        }
+        assertEquals(0, refresh.await())
     }
 
     @Test
@@ -197,6 +249,9 @@ class GitHubReleaseTest {
         assertTrue(notification.actions.none { it.title == harness.context.getString(com.anod.appwatcher.R.string.store) })
         assertEquals(1, db.schedules().load().first().single().notified)
         assertEquals(0, harness.dfeApi.bulkDetailsCalls)
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+        assertEquals(-1, harness.updateCheck.perform(manual))
+        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
     }
 
     @Test
@@ -213,7 +268,9 @@ class GitHubReleaseTest {
         }
         unavailable = repo.id
         releases = listOf(stable.copy(tag = "v2"), stable)
-        assertEquals(UpdateCheck.GITHUB_REFRESH_FAILED, harness.updateCheck.perform(manual))
+        assertEquals(1, harness.updateCheck.perform(manual))
+        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false))
+        assertEquals(1, lastSyncStop.getIntExtra(UpdateCheck.EXTRA_UPDATES_COUNT, -1))
         assertEquals(listOf("example.app"), sent)
         assertEquals("v1", db.apps().loadApp(repo.id)?.versionName)
         assertEquals("v2", db.apps().loadApp(other.id)?.versionName)

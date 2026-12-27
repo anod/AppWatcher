@@ -62,6 +62,8 @@ import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.koin.core.Koin
 import org.koin.core.parameter.parametersOf
@@ -85,14 +87,16 @@ class UpdateCheck(
     private val koin: Koin
 ) {
 
-    private class SyncResult(
-        val status: Int = Schedule.STATUS_SUCCESS,
-        val updates: List<UpdatedApp> = emptyList(),
-        val checked: Int = 0,
-        val unavailable: Int = 0,
-        val failure: Throwable? = null,
-        val stage: SyncFailureStage = SyncFailureStage.PLAY_STORE_UPDATE_CHECK
-    )
+    private val syncMutex = Mutex()
+
+    private sealed class PlayResult(val status: Int, val updates: List<UpdatedApp>, val checked: Int, val unavailable: Int) {
+        constructor(status: Int) : this(status, emptyList(), 0, 0)
+
+        data object NotNeeded : PlayResult(Schedule.STATUS_SUCCESS)
+        class Completed(updates: List<UpdatedApp>, checked: Int, unavailable: Int) : PlayResult(Schedule.STATUS_SUCCESS, updates, checked, unavailable)
+        class Skipped(status: Int) : PlayResult(status)
+        class Failed(val stage: SyncFailureStage, val cause: Throwable) : PlayResult(Schedule.STATUS_FAILED)
+    }
 
     private data class PendingAppUpdate(
         val rowId: Long,
@@ -134,14 +138,15 @@ class UpdateCheck(
         internal const val MAX_CHUNK_ATTEMPTS = 3
         private const val CHUNK_RETRY_DELAY_MILLIS = 250L
         internal const val EXTRAS_MANUAL = "manual"
-        internal const val GITHUB_REFRESH_FAILED = -2
 
         const val SYNC_STOP = "com.anod.appwatcher.sync.start"
         const val SYNC_PROGRESS = "com.anod.appwatcher.sync.progress"
         const val EXTRA_UPDATES_COUNT = "extra_updates_count"
+        const val EXTRA_GITHUB_FAILED = "extra_github_failed"
+        const val EXTRA_PLAY_ACCOUNT_REQUIRED = "extra_play_account_required"
     }
 
-    suspend fun perform(extras: Data): Int = playSessionCoordinator.withSession {
+    suspend fun perform(extras: Data): Int = syncMutex.withLock {
         performSerialized(extras)
     }
 
@@ -153,35 +158,28 @@ class UpdateCheck(
         val gitHubApps = database.apps().gitHubApps()
         if (preferences.account == null && gitHubApps.isEmpty()) {
             AppLog.w("No active account, skipping sync...", "UpdateCheck")
-            SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_FAILED_NO_ACCOUNT), database)
-            return@withContext -1
+            return@withContext skipSync(schedule, Schedule.STATUS_FAILED_NO_ACCOUNT)
         }
 
         // Skip any check if sync requested from application
         if (!manualSync) {
             if (preferences.isWifiOnly && !networkConnection.isWifiEnabled) {
                 AppLog.i("Wifi not enabled, skipping update check....", "UpdateCheck")
-                SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SKIPPED_NO_WIFI), database)
-                return@withContext -1
+                return@withContext skipSync(schedule, Schedule.STATUS_SKIPPED_NO_WIFI)
             }
             val updateTime = preferences.lastUpdateTime
             if (updateTime != (-1).toLong() && System.currentTimeMillis() - updateTime < ONE_SEC_IN_MILLIS) {
-                SchedulesTable.Queries.save(schedule.finish(Schedule.STATUS_SKIPPED_MIN_TIME), database)
                 AppLog.i("Last update less than second, skipping...", "UpdateCheck")
-                return@withContext -1
+                return@withContext skipSync(schedule, Schedule.STATUS_SKIPPED_MIN_TIME)
             }
         }
 
         AppLog.i("Perform synchronization", "UpdateCheck")
 
         val lastUpdatesViewed = preferences.isLastUpdatesViewed
-        val play = when {
-            gitHubApps.isNotEmpty() && gitHubApps.size == database.apps().count(false) -> SyncResult()
-            preferences.account == null -> SyncResult(Schedule.STATUS_FAILED_NO_ACCOUNT)
-            else -> checkPlayStore(schedule, manualSync, lastUpdatesViewed)
-        }
+        val play = checkPlayStore(schedule, gitHubApps.isNotEmpty(), lastUpdatesViewed)
         val github = if (gitHubApps.isNotEmpty()) {
-            if (schedule.id == -1L) startSync(schedule)
+            ensureStarted(schedule)
             koin.get<GitHubWatchList>().refresh(gitHubApps, lastUpdatesViewed)
         } else {
             GitHubWatchList.Result(emptyList(), 0)
@@ -196,8 +194,8 @@ class UpdateCheck(
         }
         val finished = schedule.finish(status, checked, updatedApps.size, unavailable)
         SchedulesTable.Queries.save(finished, database)
-        if (play.failure != null) {
-            val failure = SyncFailureException(finished, play.stage, play.failure)
+        if (play is PlayResult.Failed) {
+            val failure = SyncFailureException(finished, play.stage, play.cause)
             AppLog.e(checkNotNull(failure.message), "UpdateCheck", failure)
         }
         if (updatedApps.isNotEmpty() && updatedApps.first().uploadTime == 0L) {
@@ -216,14 +214,28 @@ class UpdateCheck(
         }
         performMaintenance(manualSync, now)
         AppLog.d("Finish::perform()")
-        when {
-            github.unavailable > 0 && manualSync -> GITHUB_REFRESH_FAILED
-            status != Schedule.STATUS_SUCCESS && updatedApps.isEmpty() -> -1
-            else -> updatedApps.size
-        }
+        finishSync(finished, gitHubFailed = manualSync && github.unavailable > 0)
     }
 
-    private suspend fun startSync(schedule: Schedule) {
+    private suspend fun skipSync(schedule: Schedule, status: Int): Int {
+        val skipped = schedule.finish(status)
+        SchedulesTable.Queries.save(skipped, database)
+        return finishSync(skipped, gitHubFailed = false)
+    }
+
+    private fun finishSync(schedule: Schedule, gitHubFailed: Boolean): Int {
+        val completed = schedule.result == Schedule.STATUS_SUCCESS || schedule.found > 0
+        context.sendBroadcast(Intent(SYNC_STOP).apply {
+            `package` = context.actual.packageName
+            if (completed) putExtra(EXTRA_UPDATES_COUNT, schedule.found)
+            putExtra(EXTRA_GITHUB_FAILED, gitHubFailed)
+            putExtra(EXTRA_PLAY_ACCOUNT_REQUIRED, schedule.reason == Schedule.REASON_MANUAL && schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT)
+        })
+        return if (completed) schedule.found else -1
+    }
+
+    private suspend fun ensureStarted(schedule: Schedule) {
+        if (schedule.id != -1L) return
         val startIntent = Intent(SYNC_PROGRESS).apply {
             `package` = context.actual.packageName
         }
@@ -231,11 +243,20 @@ class UpdateCheck(
         SchedulesTable.Queries.save(schedule, database)
     }
 
-    private suspend fun checkPlayStore(schedule: Schedule, manualSync: Boolean, lastUpdatesViewed: Boolean): SyncResult =
+    private suspend fun checkPlayStore(schedule: Schedule, hasGitHubApps: Boolean, lastUpdatesViewed: Boolean): PlayResult {
+        if (hasGitHubApps && !database.apps().hasPlayStoreApps()) return PlayResult.NotNeeded
+        return playSessionCoordinator.withSession {
+            if (preferences.account == null) return@withSession PlayResult.Skipped(Schedule.STATUS_FAILED_NO_ACCOUNT)
+            checkPlayStoreInSession(schedule, lastUpdatesViewed)
+        }
+    }
+
+    private suspend fun checkPlayStoreInSession(schedule: Schedule, lastUpdatesViewed: Boolean): PlayResult =
         try {
+            val manualSync = schedule.reason == Schedule.REASON_MANUAL
             authAccount.refreshInSession()
             deviceRegistrationNotification.cancel()
-            startSync(schedule)
+            ensureStarted(schedule)
             AppLog.d("Last update viewed: $lastUpdatesViewed")
             val installedPackageStates = packageStates.reload(listOf("com.android.vending"))
             val playStoreVersion = installedPackageStates.stateFor("com.android.vending").packageInfo.versionCode
@@ -258,22 +279,22 @@ class UpdateCheck(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                SyncResult(Schedule.STATUS_FAILED, failure = e)
+                PlayResult.Failed(SyncFailureStage.PLAY_STORE_UPDATE_CHECK, e)
             }
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
-            SyncResult(Schedule.STATUS_FAILED_NO_TOKEN)
+            PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
         } catch (e: AuthTokenUnavailableException) {
             AppLog.e("Cannot receive access token", e)
-            SyncResult(Schedule.STATUS_FAILED_NO_TOKEN)
+            PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
         } catch (_: DeviceRegistrationException) {
             AppLog.w("Device registration requires account confirmation, skipping sync", "UpdateCheck")
             deviceRegistrationNotification.show()
-            SyncResult(Schedule.STATUS_SKIPPED_DEVICE_REGISTRATION)
+            PlayResult.Skipped(Schedule.STATUS_SKIPPED_DEVICE_REGISTRATION)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            SyncResult(Schedule.STATUS_FAILED, failure = e, stage = SyncFailureStage.SESSION_INITIALIZATION)
+            PlayResult.Failed(SyncFailureStage.SESSION_INITIALIZATION, e)
         }
 
     @Throws(RemoteException::class)
@@ -281,13 +302,13 @@ class UpdateCheck(
         lastUpdatesViewed: Boolean,
         syncId: Long,
         verboseDiagnostics: Boolean
-    ): SyncResult {
+    ): PlayResult.Completed {
         val sortId = preferences.sortIndex
         val apps = AppListTable.Queries.loadPlaySyncList(sortId, database.apps())
         if (apps.isEmpty) {
             apps.close()
             AppLog.i("Sync finished: no apps", "UpdateCheck")
-            return SyncResult()
+            return PlayResult.Completed(emptyList(), 0, 0)
         }
 
         val localAppChunks = try {
@@ -376,7 +397,7 @@ class UpdateCheck(
                 "updates=${updatedApps.size}, unavailable=$unavailable)",
             "UpdateCheck"
         )
-        return SyncResult(updates = updatedApps, checked = checked, unavailable = unavailable)
+        return PlayResult.Completed(updates = updatedApps, checked = checked, unavailable = unavailable)
     }
 
     /**

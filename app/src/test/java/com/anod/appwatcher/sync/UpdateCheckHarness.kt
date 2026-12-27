@@ -39,6 +39,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
         .build()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
     val gitHub = GitHubWatchList(database, feed)
+    val coordinator = PlaySessionCoordinator()
     private val koin = koinApplication {
         modules(module {
             single<DfeApi> { dfeApi }
@@ -54,7 +55,6 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
         preferences.isDriveSyncEnabled = false
         preferences.lastUpdateTime = -1L
         val deviceRegistrationNotification = DeviceRegistrationNotification(ApplicationContext(context), notifications)
-        val coordinator = PlaySessionCoordinator()
         val tokenProvider = object : AccountAuthTokenProvider {
             override fun getAuthToken(account: Account) = "token"
             override fun invalidateAuthToken(token: String) = Unit

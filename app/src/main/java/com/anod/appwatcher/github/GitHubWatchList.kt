@@ -20,10 +20,17 @@ import kotlinx.coroutines.coroutineScope
 
 internal class GitHubWatchList(private val database: AppsDatabase, private val feed: GitHubFeed) {
     data class Result(val updates: List<UpdatedApp>, val unavailable: Int)
+    data class ImportResult(val added: Int, val duplicates: Int, val failed: Set<String>)
 
     private sealed interface FeedResult {
         data class Loaded(val app: App, val releases: List<GitHubRelease>) : FeedResult
         data object Unavailable : FeedResult
+    }
+
+    private sealed interface Addition {
+        data object Added : Addition
+        data object Duplicate : Addition
+        data class Failed(val id: String) : Addition
     }
 
     // Keep release notes out of the navigation bundle. Only reuse the exact search result, never a later search.
@@ -48,16 +55,25 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         return loadFeed(app).also { lastSearch = FeedResult.Loaded(app, it) }
     }
 
-    suspend fun addPreview(app: App): Boolean {
-        val existing = database.apps().loadApp(app.appId)
-        if (existing != null && existing.status != App.STATUS_DELETED) return false
-        return add(app.copy(versionNumber = 0), existing, previewReleases(app))
-    }
+    suspend fun addPreview(app: App): Boolean = add(app.copy(versionNumber = 0)) { previewReleases(app) }
 
-    suspend fun add(repository: GitHubRepository): Boolean {
-        val existing = database.apps().loadApp(repository.id)
-        if (existing != null && existing.status != App.STATUS_DELETED) return false
-        return add(repository.toApp(), existing, feed.load(repository))
+    suspend fun add(repository: GitHubRepository): Boolean = add(repository.toApp()) { feed.load(repository) }
+
+    suspend fun addAll(repositories: List<GitHubRepository>): ImportResult {
+        val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
+            batch.mapConcurrent { repository ->
+                try {
+                    if (add(repository)) Addition.Added else Addition.Duplicate
+                } catch (_: IOException) {
+                    Addition.Failed(repository.id)
+                }
+            }
+        }
+        return ImportResult(
+            added = results.count { it == Addition.Added },
+            duplicates = results.count { it == Addition.Duplicate },
+            failed = results.filterIsInstance<Addition.Failed>().map { it.id }.toSet()
+        )
     }
 
     private fun GitHubRepository.toApp() = App(
@@ -79,7 +95,10 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         recentFlag = false
     )
 
-    private suspend fun add(app: App, existing: App?, releases: List<GitHubRelease>): Boolean {
+    private suspend fun add(app: App, load: suspend () -> List<GitHubRelease>): Boolean {
+        val existing = database.apps().loadApp(app.appId)
+        if (existing != null && existing.status != App.STATUS_DELETED) return false
+        val releases = load()
         return database.withTransaction {
             if (database.apps().loadApp(app.appId) != existing) return@withTransaction false
             val rowId = if (existing == null) AppListTable.Queries.insertInTransaction(app, database).toInt() else existing.rowId
@@ -95,11 +114,9 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         var unavailable = 0
         // Bound both concurrent requests and the number of parsed feeds held before a commit.
         for (batch in apps.chunked(FEED_BATCH_SIZE)) {
-            val results = coroutineScope {
-                batch.map { app -> async { loadReleases(app) } }.awaitAll()
-            }
+            val results = batch.mapConcurrent(::loadReleases)
             val loaded = results.filterIsInstance<FeedResult.Loaded>()
-            unavailable += results.count { it == FeedResult.Unavailable }
+            unavailable += results.size - loaded.size
             if (loaded.isEmpty()) continue
             database.withTransaction {
                 for ((app, releases) in loaded) {
@@ -113,6 +130,10 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
     private suspend fun loadFeed(app: App): List<GitHubRelease> {
         val repo = GitHubRepository.fromId(app.appId) ?: throw IOException("Invalid repository")
         return feed.load(repo)
+    }
+
+    private suspend fun <T, R> List<T>.mapConcurrent(action: suspend (T) -> R): List<R> = coroutineScope {
+        map { async { action(it) } }.awaitAll()
     }
 
     private suspend fun loadReleases(app: App): FeedResult = try {

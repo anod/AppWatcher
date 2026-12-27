@@ -35,8 +35,8 @@ The first check saves the current releases without notifying you. Manual refresh
 scheduled checks then follow new tags in GitHub's
 release feed, including prereleases. Open a watchlist entry for release notes and a link to
 GitHub. Tracking is by repository, not installed package; App Watcher does not install APKs.
-Refresh checks up to four feeds at a time and uses GitHub's HTTP cache validators to avoid
-downloading unchanged feeds again while cached.
+Refresh and bulk import check up to four feeds at a time. App Watcher uses GitHub's HTTP
+cache validators to avoid downloading unchanged feeds again while cached.
 
 Share a GitHub or Obtainium link or an Obtainium JSON export directly to App Watcher.
 You can also pick an export (`apps` array or legacy list) under **Add > GitHub > Import from Obtainium**
