@@ -82,7 +82,7 @@ sealed interface SettingsViewAction {
     class ShowToast(@StringRes resId: Int = 0, text: String = "", length: Int = Toast.LENGTH_SHORT) :
         ShowToastActionDefaults(resId, text, length),
         SettingsViewAction
-    class GDriveErrorIntent(val intent: Intent) : SettingsViewAction
+    class GDriveErrorIntent(val intent: Intent, val generation: Int? = null) : SettingsViewAction
     object RequestNotificationPermission : SettingsViewAction
     class ExportResult(val result: Int) : SettingsViewAction
     class ImportResult(val result: Int) : SettingsViewAction
@@ -258,8 +258,16 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
         }
     }
 
+    fun canLaunchDriveIntent(action: SettingsViewAction.GDriveErrorIntent): Boolean =
+        action.generation == null || driveSyncProblems.canRequestAuthorization(action.generation)
+
     private fun onGDriveActivityResult(activityResult: ActivityResult) {
         if (activityResult.resultCode == Activity.RESULT_CANCELED && prefs.isDriveAccountSignInRequired) {
+            val failureCode = GDriveSignIn.pickerFailureCode(activityResult.data)
+            if (failureCode != null) {
+                onGDriveLoginResult(false, failureCode)
+                return
+            }
             viewState = viewState.copy(
                 isProgressVisible = false,
                 items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
@@ -304,10 +312,12 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     throw e
                 } catch (e: GDriveSync.SyncError) {
                     viewState = viewState.copy(isProgressVisible = false)
+                    val resolution = e.error?.intent
+                    if (resolution != null && !driveSyncProblems.canRequestAuthorization(generation)) return@launch
                     emitAction(showToastAction(resId = R.string.sync_error))
-                    if (e.error?.intent != null) {
+                    if (resolution != null) {
                         AppLog.e("Google Drive sync requires interactive sign in: ${e.message}", "SettingsViewModel")
-                        emitAction(SettingsViewAction.GDriveErrorIntent(e.error.intent!!))
+                        emitAction(SettingsViewAction.GDriveErrorIntent(resolution, generation))
                     } else if (!driveSyncProblems.handle(e, "SettingsViewModel", generation)) {
                         AppLog.e(e)
                     }

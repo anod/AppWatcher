@@ -90,6 +90,25 @@ class DriveSyncProblemsTest {
     }
 
     @Test
+    fun oldAuthorizationRequestsCannotReplaceTheMissingAccountAlert() {
+        val notifications = TestNotificationManager()
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences(notifications))
+        val previous = checkNotNull(problems.syncGeneration(TAG))
+        problems.accountSelected()
+        val current = checkNotNull(problems.syncGeneration(TAG))
+
+        problems.notifySignInRequired(previous)
+        assertTrue(notifications.posted.isEmpty())
+        problems.notifySignInRequired(current)
+        assertEquals(1, notifications.posted.size)
+
+        problems.handle(removedAccount, TAG, current)
+        problems.notifySignInRequired(previous)
+        problems.notifySignInRequired(current)
+        assertEquals(2, notifications.posted.size)
+    }
+
+    @Test
     fun inFlightSuccessCannotDismissTheMissingAccountAlertOrAdvanceLastSync() {
         val notifications = TestNotificationManager()
         val preferences = preferences(notifications)

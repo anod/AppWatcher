@@ -88,6 +88,19 @@ class DriveSyncProblems(
         }
     }
 
+    fun canRequestAuthorization(generation: Int): Boolean = synchronized(lock) {
+        generation == accountGeneration && preferences.isDriveSyncEnabled && !preferences.isDriveAccountSignInRequired
+    }
+
+    fun notifySignInRequired(generation: Int) {
+        synchronized(lock) {
+            if (!canRequestAuthorization(generation) || !canNotify()) return
+            val intent = AppWatcherActivity.gDriveSignInIntent(context.actual).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val notification = notification(R.string.google_drive_sync_failed, R.string.google_drive_sync_action, intent, requestCode = 0)
+            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification)
+        }
+    }
+
     fun accountSelected() {
         synchronized(lock) {
             accountGeneration++
@@ -114,7 +127,8 @@ class DriveSyncProblems(
 
     private fun notifyProblem(problem: DriveSyncProblem) {
         if (preferences.isDriveSyncEnabled && preferences.driveSyncProblem != problem.key && canNotify()) {
-            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification(problem))
+            val notification = notification(problem.title, problem.message, problem.resolution(), SyncNotification.GMS_NOTIFICATION_ID)
+            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification)
             preferences.driveSyncProblem = problem.key
         }
     }
@@ -123,12 +137,12 @@ class DriveSyncProblems(
         NotificationManagerCompat.from(context.actual)
             .getNotificationChannelCompat(SyncNotification.AUTHENTICATION_ID)?.importance != NotificationManagerCompat.IMPORTANCE_NONE
 
-    private fun notification(problem: DriveSyncProblem) = NotificationCompat.Builder(context.actual, SyncNotification.AUTHENTICATION_ID)
+    private fun notification(title: Int, message: Int, intent: Intent, requestCode: Int) = NotificationCompat.Builder(context.actual, SyncNotification.AUTHENTICATION_ID)
         .setAutoCancel(true)
         .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(context.getString(problem.title))
-        .setContentText(context.getString(problem.message))
-        .setContentIntent(PendingIntent.getActivity(context.actual, SyncNotification.GMS_NOTIFICATION_ID, problem.resolution(), PendingIntent.FLAG_IMMUTABLE))
+        .setContentTitle(context.getString(title))
+        .setContentText(context.getString(message))
+        .setContentIntent(PendingIntent.getActivity(context.actual, requestCode, intent, PendingIntent.FLAG_IMMUTABLE))
         .build()
 
     private val DriveSyncProblem.title: Int

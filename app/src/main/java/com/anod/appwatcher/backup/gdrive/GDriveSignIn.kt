@@ -2,13 +2,8 @@ package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
 import android.app.Activity
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import androidx.core.app.NotificationCompat
-import com.anod.appwatcher.AppWatcherActivity
-import com.anod.appwatcher.R
-import com.anod.appwatcher.sync.SyncNotification
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
@@ -19,7 +14,6 @@ import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.services.drive.DriveScopes
 import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
-import info.anodsplace.notification.NotificationManager
 import info.anodsplace.playservices.GoogleSignInConnect
 import java.util.Collections
 import java.util.concurrent.ExecutionException
@@ -27,7 +21,6 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.suspendCancellableCoroutine
-import org.koin.java.KoinJavaComponent
 
 internal fun createGDriveSignInOptions(): GoogleSignInOptions = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
     .requestScopes(Scope(DriveScopes.DRIVE_APPDATA))
@@ -46,19 +39,17 @@ class GDriveSignIn(private val context: ApplicationContext) {
         const val RESULT_CODE_GDRIVE_SIGN_IN = 123
         const val RESULT_CODE_GDRIVE_EXCEPTION = 124
 
-        fun showResolutionNotification(resolution: PendingIntent, context: ApplicationContext) {
-            val notification = NotificationCompat.Builder(context.actual, SyncNotification.AUTHENTICATION_ID).apply {
-                setAutoCancel(true)
-                setSmallIcon(R.drawable.ic_notification)
-                setContentTitle(context.getString(R.string.google_drive_sync_failed))
-                setContentText(context.getString(R.string.google_drive_sync_action))
-                setContentIntent(resolution)
-            }.build()
-            val notificationManager = KoinJavaComponent.getKoin().get<NotificationManager>()
-            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification)
-        }
-
         fun getLastSignedInAccount(context: Context): Account? = GoogleSignIn.getLastSignedInAccount(context)?.account
+
+        // Google also returns RESULT_CANCELED for failures, with the actual status in the intent.
+        fun pickerFailureCode(data: Intent?): Int? {
+            if (data == null) return null
+            val error = GoogleSignIn.getSignedInAccountFromIntent(data).exception as? ApiException
+            return when (val code = error?.statusCode) {
+                GoogleSignInStatusCodes.SIGN_IN_CANCELLED, GoogleSignInStatusCodes.CANCELED -> null
+                else -> code ?: GoogleSignInStatusCodes.INTERNAL_ERROR
+            }
+        }
     }
 
     class GoogleSignInRequestException(val intent: Intent, val resultCode: Int) : Throwable()
@@ -125,7 +116,7 @@ class GDriveSilentSignIn(private val context: ApplicationContext) {
 
     private val driveConnect by lazy { GoogleSignInConnect(context, createGDriveSignInOptions()) }
 
-    fun signInLocked(): Account {
+    fun signInLocked(onSignInRequired: () -> Unit): Account {
         val lastSignedInAccount = GoogleSignIn.getLastSignedInAccount(context.actual)
         if (lastSignedInAccount?.account != null) {
             return lastSignedInAccount.account!!
@@ -137,10 +128,7 @@ class GDriveSilentSignIn(private val context: ApplicationContext) {
             val errorCode = e.statusCode
             AppLog.e("Silent sign in failed with code $errorCode (${GoogleSignInStatusCodes.getStatusCodeString(errorCode)}). starting signIn intent")
             if (errorCode == GoogleSignInStatusCodes.SIGN_IN_REQUIRED) {
-                val settingActivity = AppWatcherActivity.gDriveSignInIntent(context.actual)
-                settingActivity.flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                GDriveSignIn.showResolutionNotification(
-                    PendingIntent.getActivity(context.actual, 0, settingActivity, PendingIntent.FLAG_IMMUTABLE), context)
+                onSignInRequired()
             }
             throw Exception("Google drive account is null", e)
         } catch (e: ExecutionException) {

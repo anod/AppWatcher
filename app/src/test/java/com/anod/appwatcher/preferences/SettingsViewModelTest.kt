@@ -36,7 +36,9 @@ import com.anod.appwatcher.sync.SyncScheduler
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
 import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
 import com.google.android.gms.tasks.CancellationTokenSource
 import com.google.android.gms.tasks.Task
@@ -531,6 +533,19 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun queuedManualAuthorizationIsDiscardedAfterAccountReplacement() {
+        preferences.isDriveSyncEnabled = true
+        start()
+        val problems = GlobalContext.get().get<DriveSyncProblems>()
+        val action = SettingsViewAction.GDriveErrorIntent(Intent(), checkNotNull(problems.syncGeneration("test")))
+        assertTrue(viewModel.canLaunchDriveIntent(action))
+
+        problems.accountSelected()
+
+        assertFalse(viewModel.canLaunchDriveIntent(action))
+    }
+
+    @Test
     fun cancelledDriveSignInTurnsDriveSyncOffAndReportsTheResultCode() {
         preferences.isDriveSyncEnabled = true
         start()
@@ -557,6 +572,35 @@ class SettingsViewModelTest {
         assertTrue(item("drive-sync-now").enabled)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
         assertTrue(actions.isEmpty())
+    }
+
+    @Test
+    fun cancelledActivityWithGoogleSignInFailureReportsTheActualErrorWhilePaused() {
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+        val status = Status(GoogleSignInStatusCodes.SIGN_IN_FAILED)
+
+        send(driveSignInResult(Activity.RESULT_CANCELED, Intent().putExtra("googleSignInStatus", status)))
+
+        assertEquals("Drive login error ${status.statusCode}", (actions.single() as SettingsViewAction.ShowToast).text)
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+    }
+
+    @Test
+    fun googlePickerCancellationStatusLeavesPausedSyncEnabledWithoutAnError() {
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+        val status = Status(GoogleSignInStatusCodes.SIGN_IN_CANCELLED)
+
+        send(driveSignInResult(Activity.RESULT_CANCELED, Intent().putExtra("googleSignInStatus", status)))
+
+        assertTrue(actions.isEmpty())
+        assertTrue(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
     }
 
     @Test

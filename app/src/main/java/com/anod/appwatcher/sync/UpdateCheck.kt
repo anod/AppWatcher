@@ -842,7 +842,7 @@ class UpdateCheck(
 
             try {
                 AppLog.i("Perform Google Drive sync", "UpdateCheck")
-                val googleAccount = signIn.signInLocked()
+                val googleAccount = signIn.signInLocked { driveSyncProblems.notifySignInRequired(generation) }
                 val worker = koin.get<GDriveSync> { parametersOf(googleAccount) }
                 worker.doSync()
                 driveSyncProblems.syncSucceeded(generation)
