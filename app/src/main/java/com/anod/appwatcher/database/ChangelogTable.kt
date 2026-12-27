@@ -8,6 +8,7 @@ import androidx.room.Query
 import com.anod.appwatcher.database.entities.AppChange
 import info.anodsplace.ktx.chunked
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /**
@@ -20,6 +21,9 @@ interface ChangelogTable {
 
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC")
     suspend fun ofApp(appId: String): List<AppChange>
+
+    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC")
+    fun observeForApp(appId: String): Flow<List<AppChange>>
 
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC LIMIT 1")
     suspend fun latest(appId: String): AppChange?

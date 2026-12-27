@@ -58,7 +58,9 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         return loadFeed(app).also { lastSearch = FeedResult.Loaded(app, it) }
     }
 
-    suspend fun addPreview(app: App): Boolean = add(app.copy(versionNumber = 0)) { previewReleases(app) }
+    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0)) { rewatch ->
+        if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
+    }
 
     suspend fun add(repository: GitHubRepository): Boolean = add(repository.toApp()) { feed.load(repository) }
 
@@ -98,10 +100,10 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         recentFlag = false
     )
 
-    private suspend fun add(app: App, load: suspend () -> List<GitHubRelease>): Boolean {
+    private suspend fun add(app: App, load: suspend (rewatch: Boolean) -> List<GitHubRelease>): Boolean {
         val existing = database.apps().loadApp(app.appId)
         if (existing != null && existing.status != App.STATUS_DELETED) return false
-        val releases = load()
+        val releases = load(existing != null)
         return database.withTransaction {
             if (database.apps().loadApp(app.appId) != existing) return@withTransaction false
             val rowId = if (existing == null) AppListTable.Queries.insertInTransaction(app, database).toInt() else existing.rowId
@@ -155,20 +157,18 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         val latest = database.changelog().latest(app.appId)
         val baseline = releases.indexOfFirst { it.tag == app.versionName }
         // Watchlist backups include the last tag but not necessarily its release notes.
-        val previousNotes = when {
-            latest?.versionName == app.versionName && latest.versionCode == app.versionNumber -> latest.details
-            baseline >= 0 -> restoreChanges(app, releases.drop(baseline))
-            latest == null && app.versionName.isNotEmpty() -> {
-                // An edit timestamp cannot prove the feed is newer than a missing restored tag.
-                // Reserve its sequence number and remember the visible tags for the next check.
-                val history = releases.take(app.versionNumber)
-                saveChanges(app, history, app.versionNumber - 1 - history.size, noNewDetails = false)
-                null
-            }
-            else -> latest?.details
+        val previousNotes = if (baseline >= 0 && (latest?.versionName != app.versionName || latest.versionCode != app.versionNumber)) {
+            restoreChanges(app, releases.drop(baseline))
+        } else {
+            latest?.details
         }
         val unseen = newReleases(app, releases, baseline)
         if (unseen.isEmpty()) {
+            if (baseline < 0 && latest == null && app.versionName.isNotEmpty()) {
+                // Reserve the missing tag's sequence number and keep an anchor for the next feed.
+                val history = releases.take(app.versionNumber)
+                saveChanges(app, history, app.versionNumber - 1 - history.size, noNewDetails = false)
+            }
             if (lastUpdatesViewed && app.status == App.STATUS_UPDATED) {
                 database.apps().clearUpdateStatus(app.rowId)
             }
@@ -197,9 +197,32 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         if (app.versionName.isEmpty()) return releases
         val known = database.changelog().versionNames(app.appId).toSet()
         if (baseline > 0) return releases.take(baseline).filterNot { it.tag in known }
-        if (known.isEmpty()) return emptyList()
-        // A deleted tag can expose older releases at the bottom of the feed.
-        return releases.takeWhile { it.tag !in known && it.updated.toEpochMilli() > app.uploadTime }
+        // Without the saved tag, <updated> alone could just be an edit to an older release.
+        val candidates = releases.takeWhile { it.tag !in known }
+        val overlapsHistory = candidates.size < releases.size
+        val saved = app.versionName.numericVersion()
+        return candidates.takeWhile { release ->
+            val version = release.tag.numericVersion()
+            if (saved != null && version != null) {
+                version.isNewerThan(saved)
+            } else {
+                overlapsHistory && release.updated.toEpochMilli() > app.uploadTime
+            }
+        }
+    }
+
+    private fun String.numericVersion(): List<Int>? {
+        val match = numericTag.matchEntire(this) ?: return null
+        return match.groupValues[1].split('.').map { it.toIntOrNull() ?: return null }
+    }
+
+    private fun List<Int>.isNewerThan(saved: List<Int>): Boolean {
+        for (index in 0 until maxOf(size, saved.size)) {
+            val current = getOrElse(index) { 0 }
+            val previous = saved.getOrElse(index) { 0 }
+            if (current != previous) return current > previous
+        }
+        return false
     }
 
     private fun saveChanges(app: App, releases: List<GitHubRelease>, startCode: Int, noNewDetails: Boolean) {
@@ -235,5 +258,6 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
 
     private companion object {
         const val FEED_BATCH_SIZE = 4
+        val numericTag = Regex("""[vV]?(\d+(?:\.\d+)*)""")
     }
 }

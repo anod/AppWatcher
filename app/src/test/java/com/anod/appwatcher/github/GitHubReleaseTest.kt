@@ -9,6 +9,7 @@ import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.Schedule
+import com.anod.appwatcher.database.entities.cleanChangeHtml
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.webUrl
 import com.anod.appwatcher.search.GitHubDialogState
@@ -210,8 +211,8 @@ class GitHubReleaseTest {
         assertEquals(listOf("v2-beta", "v1"), watchList.previewChanges(preview).map { it.versionName })
         assertEquals(null, db.apps().loadApp(repo.id))
         assertTrue(db.changelog().ofApp(repo.id).isEmpty())
-        assertTrue(watchList.addPreview(preview))
-        assertFalse(watchList.addPreview(preview))
+        assertTrue(watchList.add(preview))
+        assertFalse(watchList.add(preview))
         assertEquals(1, loads)
         assertEquals(2, db.apps().loadApp(repo.id)?.versionNumber)
         assertEquals(listOf("v2-beta", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
@@ -253,6 +254,36 @@ class GitHubReleaseTest {
         releases = listOf(edited, stable.copy(tag = "v0"))
         assertEquals(0, harness.updateCheck.perform(manual))
         assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
+    fun longNotesAreBoundedOnlyInTheGitHubListPreview() = runBlocking {
+        val notes = "<p>First line</p>" + "x".repeat(32_000) + "Last line"
+        releases = listOf(stable.copy(notes = notes))
+        harness.gitHub.add(repo)
+        val item = AppListTable.Queries.loadAppList(0, "", db.apps()).first().single()
+        val preview = item.cleanChangeHtml()
+        assertTrue(preview.startsWith("First line"))
+        assertFalse(preview.contains("Last line"))
+        assertEquals(notes, db.changelog().ofApp(repo.id).single().details)
+        assertTrue(item.copy(app = item.app.copy(appId = "example.play")).cleanChangeHtml().endsWith("Last line"))
+    }
+
+    @Test
+    fun restoredWatchAnnouncesNewerNumericTagsEvenWhenTheSavedTagAgedOut() = runBlocking {
+        releases = listOf(stable.copy(tag = "v1.9.0"))
+        harness.gitHub.add(repo)
+        db.changelog().deleteForApp(repo.id)
+        releases = listOf(
+            stable.copy(tag = "v1.10.1"),
+            stable.copy(tag = "v1.10"),
+            stable.copy(tag = "v1.9", updated = stable.updated.plusSeconds(30))
+        )
+        assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals("v1.10.1", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(listOf("v1.10.1", "v1.10"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(1, harness.notifications.posted.size)
     }
 
     @Test
@@ -331,7 +362,8 @@ class GitHubReleaseTest {
             SSLHandshakeException("private").apply { initCause(CertificateException("private")) },
             assertThrows(IOException::class.java) { parseReleases("<private/>".byteInputStream()) }
         )
-        failures.forEachIndexed { index, failure ->
+        val unavailable = failures + GitHubHttpException(429)
+        unavailable.forEachIndexed { index, failure ->
             val broken = requireNotNull(GitHubRepository.parse("owner/broken$index"))
             harness.gitHub.add(broken)
             errors[broken.id] = failure
@@ -350,6 +382,7 @@ class GitHubReleaseTest {
             AppLog.instance.listener = previous
         }
         assertEquals(failures.size, reported.size)
+        assertEquals(unavailable.size, db.schedules().load().first().single().unavailable)
         assertTrue(reported.all { it is SyncFailureException && it.cause == null })
         val messages = reported.map { requireNotNull(it.message) }
         assertTrue(messages.all { "github-feed" in it && "private" !in it && "owner/" !in it })

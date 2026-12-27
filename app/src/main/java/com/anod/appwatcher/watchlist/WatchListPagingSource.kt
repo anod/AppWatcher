@@ -21,8 +21,10 @@ import com.anod.appwatcher.utils.stateFor
 import info.anodsplace.applog.AppLog
 import info.anodsplace.framework.content.InstalledApps
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class WatchListPagingSource(
     private val config: Config,
@@ -114,14 +116,18 @@ class WatchListPagingSource(
             hasMissingSnapshotRows = data.size < pageRows.size,
         )
 
-        items.addAll(data.map { (item, snapshotRow) ->
-            SectionItem.App(
-                appListItem = item,
-                isLocal = false,
-                packageInfo = snapshotRow.packageInfo,
-                isPackageEnabled = snapshotRow.isPackageEnabled
-            )
-        })
+        // Section items parse the HTML for the two-line changelog preview.
+        val appItems = withContext(Dispatchers.Default) {
+            data.map { (item, snapshotRow) ->
+                SectionItem.App(
+                    appListItem = item,
+                    isLocal = false,
+                    packageInfo = snapshotRow.packageInfo,
+                    isPackageEnabled = snapshotRow.isPackageEnabled
+                )
+            }
+        }
+        items.addAll(appItems)
 
         val onDeviceOffset = max(0, offset - snapshot.rows.size)
         val onDeviceItems = snapshot.onDeviceItems

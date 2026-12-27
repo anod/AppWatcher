@@ -3,7 +3,7 @@ package com.anod.appwatcher.details
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.text.Spannable
+import android.text.SpannedString
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
@@ -687,8 +687,10 @@ private fun ChangelogItem(change: AppChange, onEvent: (DetailsEvent) -> Unit) {
             val text = if (change.details.isEmpty()) {
                 AnnotatedString(stringResource(id = R.string.no_recent_changes))
             } else {
-                val parsed = Html.parse(change.details)
-                (parsed.trim() as Spannable).toAnnotatedString(linkColor = MaterialTheme.colorScheme.primary)
+                val linkColor = MaterialTheme.colorScheme.primary
+                remember(change.details, linkColor) {
+                    SpannedString.valueOf(Html.parse(change.details).trim()).toAnnotatedString(linkColor)
+                }
             }
 
             ClickableText(

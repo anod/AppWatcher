@@ -306,10 +306,10 @@ class WatchListStateViewModel(
             is WatchListEvent.SearchSubmit -> {
                 val query = viewState.titleFilter
                 viewState = viewState.copy(showSearch = false, titleFilter = "")
-                emitAction(
-                    ScreenCommonAction.NavigateTo(
-                        SceneNavKey.Search(SearchInput.parse(query))
-                    ))
+                viewModelScope.launch {
+                    val input = withContext(Dispatchers.Default) { SearchInput.forNavigation(SearchInput.parse(query)) }
+                    emitAction(ScreenCommonAction.NavigateTo(SceneNavKey.Search(input)))
+                }
             }
 
             is WatchListEvent.UpdateSyncProgress -> {

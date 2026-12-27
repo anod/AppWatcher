@@ -72,7 +72,6 @@ import com.anod.appwatcher.compose.SearchTopBar
 import com.anod.appwatcher.compose.SearchTopBarEvent
 import com.anod.appwatcher.compose.SearchTopBarState
 import com.anod.appwatcher.database.entities.toApp
-import com.anod.appwatcher.github.isRepositoryInput
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.AppIconLoader
@@ -158,7 +157,8 @@ fun SearchResultsScreen(
             focusRequester.requestFocus()
             keyboard?.show()
         } else {
-            submit()
+            focusManager.clearFocus()
+            onEvent(SearchViewEvent.SearchPlayStore(screenState.searchQuery))
         }
     }
 
@@ -229,8 +229,8 @@ fun SearchResultsScreen(
                         Text(stringResource(R.string.retry))
                     }
                 }
-                is SearchStatus.Error -> RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) })
-                is SearchStatus.NoNetwork -> RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) })
+                is SearchStatus.Error -> RetryButton(onRetryClick = playSearch)
+                is SearchStatus.NoNetwork -> RetryButton(onRetryClick = playSearch)
                 SearchStatus.Add, is SearchStatus.GitHubDialog -> AddSources(screenState.searchQuery, playSearch, onEvent)
                 is SearchStatus.SearchList -> {
                     val pagingData = remember(searchStatus.query, searchStatus.generation) { pagingDataFlow(searchStatus.query) }
@@ -238,7 +238,7 @@ fun SearchResultsScreen(
                     val isError = items.loadState.source.refresh is LoadState.Error
                     val isEmpty = (items.loadState.source.refresh is LoadState.NotLoading && items.itemCount < 1)
                     if (isError) {
-                        RetryButton(onRetryClick = { onEvent(SearchViewEvent.OnSearchEnter(searchStatus.query)) }, fillMaxSize = true)
+                        RetryButton(onRetryClick = playSearch, fillMaxSize = true)
                     } else if (isEmpty) {
                         AddSources(screenState.searchQuery, playSearch, onEvent, noResults = true)
                     } else {
@@ -300,7 +300,7 @@ private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (Search
             icon = Icons.Default.Shop2,
             title = stringResource(R.string.add_play_store),
             hint = stringResource(R.string.add_play_hint),
-            enabled = !isRepositoryInput(query.trim()),
+            enabled = remember(query) { SearchInput.explicitPlay(query) !is SearchInput.GitHub },
             onClick = onPlaySearch
         )
         SourceButton(Icons.Default.RssFeed, stringResource(R.string.add_github), stringResource(R.string.add_github_hint)) {

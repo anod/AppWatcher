@@ -27,11 +27,12 @@ App Watcher checks daily the list for updates in Play Store and will notify you 
 
 Open **Add** and submit an app name, package ID, Play Store link, `owner/repo`, GitHub
 repository or release URL, `releases.atom` URL, or Obtainium link or JSON. The search field
-recognizes the source. You can also choose **Play Store** or **GitHub** directly. GitHub
+recognizes the source. You can also choose **Play Store** or **GitHub** directly. For
+ambiguous names like `AC/DC`, press Enter for GitHub or **Play Store** for a keyword search. GitHub
 does not require a Google account. Open the search result to see releases and tap the eye
 to watch the repository. Searching alone never changes your watchlist.
 
-The first check saves the current releases without notifying you. Manual refresh and
+Watching or rewatching saves the current releases without notifying you. Manual refresh and
 scheduled checks then follow new tags in GitHub's
 release feed, including prereleases. Open a watchlist entry for release notes and a link to
 GitHub. Tracking is by repository, not installed package; App Watcher does not install APKs.
@@ -47,7 +48,9 @@ filters are not imported.
 **Settings > List backup** exports and restores the combined Play Store and GitHub
 watchlist, including tags and the last tracked release. Restoring a nonempty App Watcher
 backup replaces the list. Release notes are not in the backup; the next refresh rebuilds
-them from the GitHub feed. Obtainium imports only add the repositories you select.
+them from the GitHub feed when available. If the saved tag has left the feed, App Watcher
+compares simple numeric tags such as `v1.9` and `v1.10`. An edit timestamp alone does not
+count as a new release. Obtainium imports only add the repositories you select.
 
 ## Build
 

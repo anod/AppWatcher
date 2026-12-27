@@ -23,6 +23,10 @@ import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.details.ChangelogLoadState
+import com.anod.appwatcher.details.DetailsEvent
+import com.anod.appwatcher.details.DetailsViewModel
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.github.GitHubRelease
 import com.anod.appwatcher.github.GitHubRepository
@@ -80,6 +84,7 @@ class AccountSelectionViewModelTest {
     private val thirdAccount = "third@example.com"
     private val tokenProvider = BlockingTokenProvider(firstAccount)
     private val pendingFeed = CompletableDeferred<List<GitHubRelease>>()
+    private val feedStarted = CompletableDeferred<Unit>()
     private val dfeApi = FakeDfeApi()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
     private val viewModelStore = ViewModelStore()
@@ -123,13 +128,17 @@ class AccountSelectionViewModelTest {
         startKoin {
             modules(module {
                 single<Context> { context }
+                single { context.packageManager }
                 single { preferences }
                 single { database }
                 single {
                     GitHubWatchList(database) { repo ->
-                        when (repo.name) {
-                            "Slow/Feed" -> pendingFeed.await()
-                            "Missing/Repo" -> throw IOException("Not found")
+                        when (repo.id) {
+                            "github:slow/feed" -> {
+                                feedStarted.complete(Unit)
+                                pendingFeed.await()
+                            }
+                            "github:missing/repo" -> throw IOException("Not found")
                             else -> listOf(GitHubRelease("v1-beta", Instant.EPOCH, "Preview"))
                         }
                     }
@@ -216,6 +225,62 @@ class AccountSelectionViewModelTest {
             assertEquals(if (exact) "org.example" else input, search.viewState.searchQuery)
             assertEquals(exact, search.viewState.input is SearchInput.PlayStore.Package)
         }
+    }
+
+    @Test
+    fun explicitPlayAcceptsAnAmbiguousNameButNeverAnImportOrLink() = runBlocking {
+        preferences.account = null
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        search.handleEvent(SearchViewEvent.OnSearchEnter("AC/DC"))
+        search.awaitSearch()
+        assertTrue(search.viewState.searchStatus is SearchStatus.GitHubResult)
+        search.handleEvent(SearchViewEvent.SearchPlayStore("AC/DC"))
+        assertEquals(SearchInput.PlayStore.Keywords("AC/DC"), search.viewState.input)
+        for (input in listOf(
+            "https://github.com/AC/DC", "AC/DC/releases.atom", "AC/DC\nOwner/Repo",
+            "obtainium://add/AC/DC", """{"url":"https://github.com/AC/DC","settings":"private"}"""
+        )) {
+            assertTrue(SearchInput.explicitPlay(input) is SearchInput.GitHub)
+        }
+    }
+
+    @Test
+    fun openDetailsRebuildsRestoredNotesAndRewatchStartsAtTheCurrentRelease() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        preferences.account = null
+        preferences.updatesFrequency = 3600
+        val repo = requireNotNull(GitHubRepository.parse("Slow/Feed"))
+        val baseline = GitHubWatchList(database) { listOf(GitHubRelease("v1", Instant.EPOCH, "Original")) }
+        baseline.add(repo)
+        val app = database.apps().gitHubApps().single().copy(iconUrl = "")
+        database.apps().update(app)
+        database.changelog().deleteForApp(app.appId)
+        val details = DetailsViewModel(app, isSystemInDarkTheme = false)
+        viewModelStore.put("details", details)
+        suspend fun awaitState(condition: () -> Boolean) = withTimeout(5_000) {
+            while (!condition()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        details.handleEvent(DetailsEvent.LoadChangelog)
+        awaitState { details.viewState.changelogState == ChangelogLoadState.Complete }
+        assertTrue(details.viewState.changelogs.isEmpty())
+        baseline.refresh(listOf(app), lastUpdatesViewed = true) { assertTrue(it.updates.isEmpty()) }
+        awaitState { details.viewState.changelogs.singleOrNull()?.details == "Original" }
+        details.handleEvent(DetailsEvent.WatchAppToggle)
+        awaitState { !details.viewState.isWatched }
+        details.handleEvent(DetailsEvent.WatchAppToggle)
+        awaitState { feedStarted.isCompleted }
+        assertEquals(1, WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncScheduler.TAG).get().size)
+        pendingFeed.complete(listOf(GitHubRelease("v2", Instant.ofEpochSecond(10), "While unwatched")))
+        awaitState { details.viewState.isWatched && details.viewState.changelogs.singleOrNull()?.versionName == "v2" }
+        val watched = database.apps().gitHubApps().single()
+        assertEquals(app.rowId, watched.rowId)
+        assertEquals("v2", watched.versionName)
+        assertEquals(App.STATUS_NORMAL, watched.status)
     }
 
     @Test

@@ -161,12 +161,12 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
         }
         val extras = intent?.extras ?: bundleOf()
         extras.getString(EXTRA_GITHUB_REPOSITORIES)?.let { repositories ->
-            return arrayOf(SceneNavKey.Main, SceneNavKey.Search(SearchInput.GitHub(repositories)))
+            return arrayOf(SceneNavKey.Main, SceneNavKey.Search(SearchInput.forNavigation(SearchInput.GitHub(repositories))))
         }
         if (extras.containsKey(EXTRA_SEARCH_KEYWORD)) {
             val text = extras.getString(EXTRA_SEARCH_KEYWORD).orEmpty()
             val input = if (extras.getBoolean(EXTRA_SEARCH_EXACT)) SearchInput.parse(text) else SearchInput.Edit(text)
-            return arrayOf(SceneNavKey.Search(input))
+            return arrayOf(SceneNavKey.Search(SearchInput.forNavigation(input)))
         }
         if (extras.containsKey(EXTRA_LIST_TAG_ID)) {
             val extraTagId = extras.getInt(EXTRA_LIST_TAG_ID)

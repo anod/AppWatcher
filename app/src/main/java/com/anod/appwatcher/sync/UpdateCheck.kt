@@ -187,12 +187,15 @@ class UpdateCheck(
         try {
             if (gitHubApps.isNotEmpty()) {
                 ensureStarted(schedule)
+                val reportedFailures = mutableSetOf<String>()
                 koin.get<GitHubWatchList>().refresh(gitHubApps, lastUpdatesViewed) { batch ->
                     checked += batch.checked
                     updatedApps.addAll(batch.updates)
                     gitHubFailures += batch.failures.size
                     for (error in batch.failures) {
-                        reportFailure(schedule.finish(Schedule.STATUS_FAILED), SyncFailureStage.GITHUB_FEED, error)
+                        if (reportedFailures.add(SyncFailureException.signature(error))) {
+                            reportFailure(schedule.finish(Schedule.STATUS_FAILED), SyncFailureStage.GITHUB_FEED, error)
+                        }
                     }
                 }
             }
@@ -1128,12 +1131,15 @@ internal class SyncFailureException(
             error: Throwable
         ): String {
             val syncType = if (schedule.reason == Schedule.REASON_MANUAL) "manual" else "scheduled"
-            val failureKind = if (isExpectedTransientFailure(error)) "expected-transient" else "unexpected"
             return "$syncType sync #${schedule.id} failed during ${stage.value}; " +
                 "started=${Instant.ofEpochMilli(schedule.start)}; " +
                 "durationMs=${schedule.finish - schedule.start}; " +
-                "failureKind=$failureKind; " +
-                "causeChain=${error.describeChain()}"
+                signature(error)
+        }
+
+        fun signature(error: Throwable): String {
+            val failureKind = if (isExpectedTransientFailure(error)) "expected-transient" else "unexpected"
+            return "failureKind=$failureKind; causeChain=${error.describeChain()}"
         }
 
         private fun isExpectedTransientFailure(error: Throwable): Boolean {

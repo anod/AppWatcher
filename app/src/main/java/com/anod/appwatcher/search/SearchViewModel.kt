@@ -82,6 +82,7 @@ sealed interface SearchViewEvent {
     data object OnBackPressed : SearchViewEvent
     class SearchQueryChange(val query: String) : SearchViewEvent
     class OnSearchEnter(val query: String) : SearchViewEvent
+    class SearchPlayStore(val query: String) : SearchViewEvent
     class SearchGitHub(val query: String) : SearchViewEvent
     class SetAccount(val result: AccountSelectionResult) : SearchViewEvent
     class SelectApp(val app: App) : SearchViewEvent
@@ -157,6 +158,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
             }
             is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
             is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
+            is SearchViewEvent.SearchPlayStore -> onSearchRequest(SearchInput.explicitPlay(event.query))
             is SearchViewEvent.SetAccount -> {
                 if (event.result is AccountSelectionResult.Error) {
                     pendingPlayQuery = null
