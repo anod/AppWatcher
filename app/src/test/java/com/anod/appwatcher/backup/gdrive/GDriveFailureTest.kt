@@ -209,6 +209,22 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun quotaAlertCanReturnAfterAnAuthorizationAlertReplacesIt() = runBackup {
+        BackupTransportShadow.quotaExceeded = true
+        withUploadService { service ->
+            service.doWork()
+            val problems = service.problems
+            problems.notifySignInRequired(checkNotNull(problems.syncGeneration("test")))
+            service.doWork()
+            service.doWork()
+
+            val quota = context.getString(R.string.google_drive_storage_full)
+            val signIn = context.getString(R.string.google_drive_sync_action)
+            assertEquals(listOf(quota, signIn, quota), service.notifications.posted.map { it.second.extras.getString(Notification.EXTRA_TEXT) })
+        }
+    }
+
+    @Test
     fun removedDriveAccountPausesFurtherUploadsBeforeLookingUpCachedCredentials() = runBackup {
         // GoogleAccountCredential wraps auth failures in GoogleAuthIOException, which only sets the cause and has no message.
         val removedAccount = GoogleAuthIOException(GoogleAuthException("AccountNotPresent"))
@@ -517,7 +533,7 @@ class GDriveFailureTest {
         startKoin {
             modules(module {
                 single { service.prefs }
-                single { DriveSyncProblems(ApplicationContext(context), service.notifications, service.prefs) }
+                single { service.problems }
                 factory { upload() }
             })
         }
@@ -532,6 +548,7 @@ class GDriveFailureTest {
 
     private inner class UploadServiceRun(val prefs: Preferences) {
         val notifications = TestNotificationManager()
+        val problems = DriveSyncProblems(ApplicationContext(context), notifications, prefs)
         val reportedErrors = mutableListOf<Throwable>()
         val notifiedIds: List<Int>
             get() = notifications.posted.map { it.first }

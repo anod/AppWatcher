@@ -575,6 +575,24 @@ class SettingsViewModelTest {
     }
 
     @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun switchingOffBackupDiscardsThePendingPickerAndItsLateSuccess() {
+        assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
+        val picker = actions.single() as SettingsViewAction.GDriveErrorIntent
+        assertTrue(viewModel.canLaunchDriveIntent(picker))
+        actions.clear()
+
+        send(SettingsViewEvent.GDriveSyncToggle(false))
+        assertFalse(viewModel.canLaunchDriveIntent(picker))
+        send(driveSignInResult(Activity.RESULT_OK, Intent().putExtra("googleSignInAccount", GoogleSignInAccount.createDefault())))
+
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
     fun cancelledActivityWithGoogleSignInFailureReportsTheActualErrorWhilePaused() {
         preferences.isDriveSyncEnabled = true
         preferences.isDriveAccountSignInRequired = true
@@ -622,6 +640,7 @@ class SettingsViewModelTest {
     fun signedInDriveAccountKeepsDriveSyncOnAndUploadsWatchListChangesWithTheUpdateConstraints() {
         preferences.isWifiOnly = true
         preferences.isRequiresCharging = true
+        preferences.isDriveSyncEnabled = true
         preferences.isDriveAccountSignInRequired = true
         preferences.driveSyncProblem = DriveSyncProblem.AccountNotPresent.key
         preferences.lastDriveSyncTime = 123L

@@ -19,6 +19,7 @@ import java.io.IOException
 /** Drive failures caused by the user's Drive storage or device accounts; retrying cannot fix them. */
 internal enum class DriveSyncProblem(val key: String) {
     StorageQuotaExceeded("storage-quota-exceeded"),
+    SignInRequired("sign-in-required"),
     AccountNotPresent("account-not-present");
 
     companion object {
@@ -94,10 +95,7 @@ class DriveSyncProblems(
 
     fun notifySignInRequired(generation: Int) {
         synchronized(lock) {
-            if (!canRequestAuthorization(generation) || !canNotify()) return
-            val intent = AppWatcherActivity.gDriveSignInIntent(context.actual).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val notification = notification(R.string.google_drive_sync_failed, R.string.google_drive_sync_action, intent, requestCode = 0)
-            notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification)
+            if (canRequestAuthorization(generation)) notifyProblem(DriveSyncProblem.SignInRequired)
         }
     }
 
@@ -127,7 +125,8 @@ class DriveSyncProblems(
 
     private fun notifyProblem(problem: DriveSyncProblem) {
         if (preferences.isDriveSyncEnabled && preferences.driveSyncProblem != problem.key && canNotify()) {
-            val notification = notification(problem.title, problem.message, problem.resolution(), SyncNotification.GMS_NOTIFICATION_ID)
+            val requestCode = if (problem == DriveSyncProblem.SignInRequired) 0 else SyncNotification.GMS_NOTIFICATION_ID
+            val notification = notification(problem.title, problem.message, problem.resolution(), requestCode)
             notificationManager.notify(SyncNotification.GMS_NOTIFICATION_ID, notification)
             preferences.driveSyncProblem = problem.key
         }
@@ -147,18 +146,20 @@ class DriveSyncProblems(
 
     private val DriveSyncProblem.title: Int
         get() = when (this) {
-            DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_sync_failed
+            DriveSyncProblem.StorageQuotaExceeded, DriveSyncProblem.SignInRequired -> R.string.google_drive_sync_failed
             DriveSyncProblem.AccountNotPresent -> R.string.google_drive_account_not_found
         }
 
     private val DriveSyncProblem.message: Int
         get() = when (this) {
             DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_storage_full
+            DriveSyncProblem.SignInRequired -> R.string.google_drive_sync_action
             DriveSyncProblem.AccountNotPresent -> R.string.google_drive_backup_paused_action
         }
 
     private fun DriveSyncProblem.resolution(): Intent = when (this) {
         DriveSyncProblem.StorageQuotaExceeded -> Intent(Intent.ACTION_VIEW, GOOGLE_STORAGE_URL.toUri())
+        DriveSyncProblem.SignInRequired -> AppWatcherActivity.gDriveSignInIntent(context.actual)
         // Settings is selected from the launch extras in onCreate, not onNewIntent.
         DriveSyncProblem.AccountNotPresent -> AppWatcherActivity.gDriveSignInIntent(context.actual).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

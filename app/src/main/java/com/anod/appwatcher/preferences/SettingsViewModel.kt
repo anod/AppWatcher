@@ -259,9 +259,10 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     fun canLaunchDriveIntent(action: SettingsViewAction.GDriveErrorIntent): Boolean =
-        action.generation == null || driveSyncProblems.canRequestAuthorization(action.generation)
+        if (action.generation == null) prefs.isDriveSyncEnabled else driveSyncProblems.canRequestAuthorization(action.generation)
 
     private fun onGDriveActivityResult(activityResult: ActivityResult) {
+        if (!prefs.isDriveSyncEnabled) return
         if (activityResult.resultCode == Activity.RESULT_CANCELED && prefs.isDriveAccountSignInRequired) {
             val failureCode = GDriveSignIn.pickerFailureCode(activityResult.data)
             if (failureCode != null) {
@@ -289,6 +290,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncNow() {
+        if (!prefs.isDriveSyncEnabled) return
         if (prefs.isDriveAccountSignInRequired) {
             gDriveSyncToggle(true)
             return
@@ -334,8 +336,8 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun onGDriveLoginResult(isSuccess: Boolean, errorCode: Int) {
+        if (!prefs.isDriveSyncEnabled) return
         if (isSuccess) {
-            prefs.isDriveSyncEnabled = true
             val observer = get<UploadServiceContentObserver>()
             val invalidationTracker = get<AppsDatabase>().invalidationTracker
             invalidationTracker.removeObserver(observer)
