@@ -239,6 +239,9 @@ class UpdateCheck internal constructor(
             else -> checkPlayStoreInSession(schedule, lastUpdatesViewed)
         }
         releasePlay()
+        if (play is PlayResult.Failed) {
+            reportFailure(schedule.finish(play.status), play.stage, play.cause)
+        }
         val updatedApps = play.updates.toMutableList()
         var checked = play.checked
         var gitHubFailures = 0
@@ -278,7 +281,6 @@ class UpdateCheck internal constructor(
             withContext(NonCancellable) {
                 SchedulesTable.Queries.save(finished, database)
                 if (finished.result == Schedule.STATUS_SUCCESS) preferences.lastUpdateTime = finished.finish
-                if (play is PlayResult.Failed) reportFailure(finished, play.stage, play.cause)
                 if (!manualSync && updatedApps.any { it.isNewUpdate } && lastUpdatesViewed) {
                     preferences.isLastUpdatesViewed = false
                 }

@@ -126,6 +126,31 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun cancellingAStalledFeedAfterPlayFailureKeepsAValidFailureDuration() = runBlocking {
+        harness.gitHub.add(repo)
+        pausedId = repo.id
+        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        AppListTable.Queries.insert(play, db)
+        harness.dfeApi.bulkDetailsFailure = IllegalStateException("Play failed")
+
+        val reported = captureSyncErrors {
+            val refresh = async { harness.updateCheck.perform(manual) }
+            try {
+                withTimeout(5_000) { refreshStarted.await() }
+            } finally {
+                refresh.cancelAndJoin()
+            }
+        }
+
+        val schedule = db.schedules().load().first().single()
+        assertEquals(Schedule.STATUS_INTERRUPTED, schedule.result)
+        val message = requireNotNull(reported.filterIsInstance<SyncFailureException>().single().message)
+        assertTrue(message, "play-store-update-check" in message)
+        val duration = message.substringAfter("durationMs=").substringBefore(';').toLong()
+        assertTrue(message, duration in 0L..(schedule.finish - schedule.start))
+    }
+
+    @Test
     fun cancellationDuringALaterFeedBatchAnnouncesOnlyCommittedUpdates() = runBlocking {
         val baseline = GitHubWatchList(db) { releases }
         repeat(5) { baseline.add(requireNotNull(GitHubRepository.parse("owner/repo$it"))) }
@@ -403,17 +428,8 @@ class GitHubReleaseTest {
             errors[broken.id] = failure
         }
         releases = listOf(stable.copy(tag = "v2"), stable)
-        val reported = mutableListOf<Throwable>()
-        val previous = AppLog.instance.listener
-        AppLog.instance.listener = object : AppLog.Listener {
-            override fun onLogException(tr: Throwable) {
-                reported.add(tr)
-            }
-        }
-        try {
+        val reported = captureSyncErrors {
             assertEquals(1, harness.updateCheck.perform(manual))
-        } finally {
-            AppLog.instance.listener = previous
         }
         assertEquals(failures.size, reported.size)
         assertEquals(unavailable.size, db.schedules().load().first().single().unavailable)
@@ -424,6 +440,22 @@ class GitHubReleaseTest {
         assertEquals(3, messages.count { "failureKind=unexpected" in it })
         assertTrue(messages.any { "CertificateException" in it })
         assertTrue(messages.any { "XmlPullParserException" in it })
+    }
+
+    private suspend fun captureSyncErrors(sync: suspend () -> Unit): List<Throwable> {
+        val reported = mutableListOf<Throwable>()
+        val previous = AppLog.instance.listener
+        AppLog.instance.listener = object : AppLog.Listener {
+            override fun onLogException(tr: Throwable) {
+                reported.add(tr)
+            }
+        }
+        try {
+            sync()
+        } finally {
+            AppLog.instance.listener = previous
+        }
+        return reported
     }
 
     @Test
