@@ -299,6 +299,25 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun firstRefreshAfterRestoreRebuildsAnEditedOlderTagBehindTheSavedRelease() = runBlocking {
+        val saved = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
+        releases = listOf(saved, stable)
+        harness.gitHub.add(repo)
+        db.changelog().deleteForApp(repo.id)
+
+        releases = listOf(stable.copy(updated = stable.updated.plusSeconds(20)), saved)
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(listOf("v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertTrue(harness.notifications.posted.isEmpty())
+        assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(releases.first(), stable.copy(tag = "v3"), saved)
+        assertEquals(1, harness.updateCheck.perform(manual))
+        assertEquals("v3", db.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
     fun longNotesAreBoundedOnlyInTheGitHubListPreview() = runBlocking {
         val notes = "<p>First line</p>" + "x".repeat(32_000) + "Last line"
         releases = listOf(stable.copy(notes = notes))

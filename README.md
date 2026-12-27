@@ -47,10 +47,11 @@ filters are not imported.
 
 **Settings > List backup** exports and restores the combined Play Store and GitHub
 watchlist, including tags and the last tracked release. Restoring a nonempty App Watcher
-backup replaces the list. Release notes are not in the backup; the next refresh rebuilds
-them from the GitHub feed when available. If the saved tag has left the feed, App Watcher
-compares simple numeric tags such as `v1.9` and `v1.10`. An edit timestamp alone does not
-count as a new release. Obtainium imports only add the repositories you select.
+backup replaces the list. Release notes are not in the backup. Restore keeps matching local
+history through the saved tag, and the next refresh rebuilds missing notes from the feed
+when available. When rebuilding history or when the saved tag has left the feed, App Watcher
+compares simple numeric tags such as `v1.9` and `v1.10` to avoid announcing an edited older
+release. Obtainium imports only add the repositories you select.
 
 ## Build
 

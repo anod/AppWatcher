@@ -158,7 +158,7 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         val baseline = releases.indexOfFirst { it.tag == app.versionName }
         // Watchlist backups include the last tag but not necessarily its release notes.
         val previousNotes = if (baseline >= 0 && (latest?.versionName != app.versionName || latest.versionCode != app.versionNumber)) {
-            restoreChanges(app, releases.drop(baseline))
+            restoreChanges(app, releases, baseline)
         } else {
             latest?.details
         }
@@ -183,10 +183,21 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
 
     private val date = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault())
 
-    private suspend fun restoreChanges(app: App, releases: List<GitHubRelease>): String {
+    private suspend fun restoreChanges(app: App, releases: List<GitHubRelease>, baseline: Int): String {
         database.changelog().deleteForApp(app.appId)
-        val restored = releases.take(app.versionNumber)
-        val notes = releases.first().notes
+        val restored = buildList {
+            add(releases[baseline])
+            // An edit can move an older tag ahead of the saved release while local history is missing.
+            val saved = app.versionName.numericVersion()
+            if (saved != null) {
+                for (release in releases.take(baseline)) {
+                    val version = release.tag.numericVersion() ?: continue
+                    if (!version.isNewerThan(saved)) add(release)
+                }
+            }
+            addAll(releases.drop(baseline + 1))
+        }
+        val notes = restored.first().notes
         val unchanged = app.status == App.STATUS_UPDATED && notes.compareLettersAndDigits(restored.getOrNull(1)?.notes)
         saveChanges(app, restored, app.versionNumber - restored.size, noNewDetails = unchanged)
         return notes

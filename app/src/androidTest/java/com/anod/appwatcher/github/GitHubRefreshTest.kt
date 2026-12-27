@@ -79,6 +79,46 @@ class GitHubRefreshTest {
     }
 
     @Test
+    fun restoringAnOlderBackupDoesNotHideAReleaseAlreadySeenOnThisDevice() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java).build()
+        val file = File.createTempFile("watchlist", ".json", context.cacheDir)
+        try {
+            val repo = requireNotNull(GitHubRepository.parse("Owner/Project"))
+            var releases = listOf(GitHubRelease("v1", Instant.EPOCH, "First"))
+            val watches = GitHubWatchList(db) { releases }
+            suspend fun refresh() = buildList<UpdatedApp> {
+                watches.refresh(db.apps().gitHubApps(), lastUpdatesViewed = false) { addAll(it.updates) }
+            }
+            val backup = DbBackupManager(ApplicationContext(context), db)
+            watches.add(repo)
+            assertEquals(DbBackupManager.RESULT_OK, backup.doExport(file.toUri()))
+            releases = listOf(GitHubRelease("v2", Instant.ofEpochSecond(200), "Second"))
+            assertEquals(1, refresh().size)
+            assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+
+            assertEquals(DbBackupManager.RESULT_OK, backup.doImport(file.toUri()))
+            assertEquals("v1", db.apps().loadApp(repo.id)?.versionName)
+            assertEquals(listOf("v1"), db.changelog().versionNames(repo.id))
+            assertEquals(1, refresh().size)
+            assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+            assertEquals(listOf("v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
+            assertTrue(refresh().isEmpty())
+
+            // Rewatching gives v2 the same local sequence number as the backup's v1.
+            db.apps().updateStatus(db.apps().gitHubApps().single().rowId, App.STATUS_DELETED)
+            assertTrue(watches.add(repo))
+            assertEquals(DbBackupManager.RESULT_OK, backup.doImport(file.toUri()))
+            assertTrue(db.changelog().ofApp(repo.id).isEmpty())
+            assertEquals(1, refresh().size)
+            assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
+        } finally {
+            file.delete()
+            db.close()
+        }
+    }
+
+    @Test
     fun bulkImportBoundsParallelLoadsAndSeparatesDuplicatesFromFailures() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java).build()

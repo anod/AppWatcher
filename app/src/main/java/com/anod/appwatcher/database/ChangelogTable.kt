@@ -34,6 +34,15 @@ interface ChangelogTable {
     @Query("DELETE FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
     suspend fun deleteForApp(appId: String)
 
+    // GitHub sequence numbers are local. Keep earlier history only if the saved tag matches at that position.
+    @Query(
+        "DELETE FROM $TABLE WHERE ${Columns.APP_ID} = :appId AND (" +
+            "${Columns.VERSION_CODE} > :versionCode OR NOT EXISTS (" +
+            "SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} = :appId AND " +
+            "${Columns.VERSION_CODE} = :versionCode AND ${Columns.VERSION_NAME} = :versionName))"
+    )
+    suspend fun reconcileGitHubHistory(appId: String, versionCode: Int, versionName: String)
+
     @Query("SELECT * FROM $TABLE ORDER BY ${Columns.BASE_ID} DESC")
     fun all(): Cursor
 
