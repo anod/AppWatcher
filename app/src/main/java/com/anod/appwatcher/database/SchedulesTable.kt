@@ -18,7 +18,7 @@ import kotlinx.coroutines.withContext
 @Dao
 interface SchedulesTable {
 
-    @Query("SELECT * FROM $TABLE ORDER BY ${Columns.START} DESC")
+    @Query("SELECT * FROM $TABLE ORDER BY ${Columns.START} DESC, ${BaseColumns._ID} DESC")
     fun load(): Flow<List<Schedule>>
 
     @Update(onConflict = OnConflictStrategy.REPLACE)
@@ -29,6 +29,13 @@ interface SchedulesTable {
 
     @Query("UPDATE $TABLE SET ${Columns.NOTIFIED} = :notified WHERE ${BaseColumns._ID} = :id")
     suspend fun updateNotified(id: Long, notified: Int)
+
+    /** Marks a still unfinished sync as interrupted; returns 0 when the sync already recorded a result. */
+    @Query(
+        "UPDATE $TABLE SET ${Columns.RESULT} = ${Schedule.STATUS_INTERRUPTED}, ${Columns.FINISH} = :finish " +
+            "WHERE ${BaseColumns._ID} = :id AND ${Columns.RESULT} = ${Schedule.STATUS_NEW}"
+    )
+    suspend fun markInterrupted(id: Long, finish: Long): Int
 
     object Queries {
         @Transaction

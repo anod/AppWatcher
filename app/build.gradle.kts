@@ -44,7 +44,12 @@ val diagnosticAccountHashes = providers.gradleProperty("APPWATCHER_DIAGNOSTIC_AC
     .joinToString(",")
 
 android {
-    compileSdk = 37
+    // Compose 1.13 AARs require compileSdk 37.1 or later.
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.anod.appwatcher"
@@ -274,7 +279,8 @@ afterEvaluate {
  * material3 1.5.0-alpha17 declares compose-foundation 1.11.x. Paired with the BOM's foundation
  * 1.12.0 that ABI skew crashed every Material3 TextField at measure time. `strictly` stops an
  * external dependency from overriding the pin; this stops the pin itself from being moved to an
- * release built against a different foundation minor line.
+ * release built against a different foundation minor line. The material3 release the Compose BOM
+ * itself manages is accepted: the BOM publishes it as compatible with its compose-foundation.
  */
 abstract class VerifyComposeMaterial3Alignment : DefaultTask() {
 
@@ -313,8 +319,15 @@ abstract class VerifyComposeMaterial3Alignment : DefaultTask() {
             ?.version
             ?: return
 
+        val bomMaterial3 = components["androidx.compose:compose-bom"]
+            ?.dependencies
+            ?.filterIsInstance<ResolvedDependencyResult>()
+            ?.mapNotNull { it.requested as? ModuleComponentSelector }
+            ?.firstOrNull { it.group == "androidx.compose.material3" && it.module == "material3" }
+            ?.version
+
         val resolvedFoundation = foundation.moduleVersion!!.version
-        if (declaredFoundation.minorLine() != resolvedFoundation.minorLine()) {
+        if (declaredFoundation.minorLine() != resolvedFoundation.minorLine() && selectedMaterial3 != bomMaterial3) {
             throw GradleException(
                 report(
                     "compose-material3 is ABI-skewed against compose-foundation.",
@@ -336,11 +349,11 @@ abstract class VerifyComposeMaterial3Alignment : DefaultTask() {
             appendLine("  androidx.compose.foundation:foundation -> $resolvedFoundation")
         }
         appendLine()
-        appendLine("material3 must be built against the same compose-foundation minor line the Compose BOM")
-        appendLine("resolves. Otherwise every Material3 TextField crashes at measure time with")
-        appendLine("NoSuchElementException in TextFieldMeasurePolicy, or AbstractMethodError on")
-        appendLine("androidx.compose.foundation.style.CustomStyle.applyStyle. This compiles cleanly, so it")
-        appendLine("only shows up on device.")
+        appendLine("material3 must be the release the Compose BOM manages or be built against the same")
+        appendLine("compose-foundation minor line the Compose BOM resolves. Otherwise every Material3")
+        appendLine("TextField crashes at measure time with NoSuchElementException in TextFieldMeasurePolicy,")
+        appendLine("or AbstractMethodError on androidx.compose.foundation.style.CustomStyle.applyStyle.")
+        appendLine("This compiles cleanly, so it only shows up on device.")
         appendLine()
         appendLine("Older com.google.android.gms:play-services-oss-licenses releases hard-required a")
         appendLine("material3 1.5.0 alpha, and a BOM constraint does not outrank a hard requirement.")

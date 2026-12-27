@@ -33,6 +33,8 @@ import info.anodsplace.notification.NotificationManager
 import info.anodsplace.notification.RealNotificationManager
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,7 +73,8 @@ fun createAppModule(): Module = module {
     }
     singleOf(::Preferences)
     singleOf(::UploadServiceContentObserver)
-    single { OkHttpClient.Builder().build() }
+    // Bounds a whole call so a stalled connection cannot keep a background sync waiting indefinitely.
+    single { OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build() }
     singleOf(::RealAppIconLoader) {
         bind<AppIconLoader>()
     }
@@ -111,7 +114,9 @@ fun createAppModule(): Module = module {
             playSessionCoordinator = get(),
             uploadDateParserCache = get(),
             deviceRegistrationNotification = get(),
-            koin = getKoin()
+            koin = getKoin(),
+            // Below WorkManager's 10 minute execution limit, so a stalled sync records itself as interrupted.
+            syncTimeout = 6.minutes
         )
     }
 }

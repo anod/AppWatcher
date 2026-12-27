@@ -1,14 +1,24 @@
 package com.anod.appwatcher.accounts
 
 import android.accounts.Account
+import android.accounts.AccountManagerFuture
+import android.accounts.OperationCanceledException
+import android.os.Bundle
 import java.util.ArrayDeque
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,7 +71,7 @@ class AuthTokenBlockingTest {
 
     @Test
     fun rejectedTokenRemainsAvailableWhileReplacementIsLoading() = runBlocking {
-        val provider = BlockingReplacementTokenProvider()
+        val provider = BlockingReplacementTokenProvider(blockedRequest = 2)
         val authToken = AuthTokenBlocking.create(provider)
         val account = account()
         authToken.refreshToken(account)
@@ -107,6 +117,59 @@ class AuthTokenBlockingTest {
         )
     }
 
+    @Test
+    fun cancellationInterruptsBlockedTokenRequest() = runBlocking {
+        val provider = BlockingReplacementTokenProvider(blockedRequest = 2)
+        val authToken = AuthTokenBlocking.create(provider)
+        val account = account()
+        authToken.refreshToken(account)
+
+        val recovery = async(Dispatchers.Default) {
+            authToken.refreshAfterAuthenticationFailure(account, "expired-token")
+        }
+        assertTrue(provider.replacementRequested.await(5, TimeUnit.SECONDS))
+
+        val cancelled = withTimeoutOrNull(5_000L) { recovery.cancelAndJoin() }
+
+        assertTrue("Blocked AccountManager wait must be interruptible", cancelled != null)
+        assertTrue(provider.interrupted)
+        assertTrue(runCatching { recovery.await() }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
+    fun cancelledTokenCheckIsNotReportedAsError() = runBlocking {
+        val provider = BlockingReplacementTokenProvider(blockedRequest = 1)
+        val authToken = AuthTokenBlocking.create(provider)
+        var result: CheckTokenResult? = null
+
+        val check = launch(Dispatchers.Default) { result = authToken.checkToken(account()) }
+        assertTrue(provider.replacementRequested.await(5, TimeUnit.SECONDS))
+        val cancelled = withTimeoutOrNull(5_000L) { check.cancelAndJoin() }
+
+        assertTrue("Blocked AccountManager wait must be interruptible", cancelled != null)
+        assertTrue(provider.interrupted)
+        assertNull(result)
+    }
+
+    @Test
+    fun stalledAccountManagerRequestTimesOut() {
+        val error = runCatching { PendingAccountManagerFuture().awaitAuthTokenResult(timeoutMillis = 50L) }
+            .exceptionOrNull()
+
+        assertTrue(error.toString(), error is AuthTokenTimeoutException)
+        assertTrue(error!!.cause is OperationCanceledException)
+    }
+
+    @Test
+    fun cancelledAccountManagerRequestIsNotReportedAsTimeout() {
+        val future = PendingAccountManagerFuture().apply { cancel(true) }
+
+        val error = runCatching { future.awaitAuthTokenResult(AuthTokenBlocking.AUTH_TOKEN_TIMEOUT_MILLIS) }
+            .exceptionOrNull()
+
+        assertTrue(error.toString(), error is OperationCanceledException)
+    }
+
     private fun account(name: String = "account@example.com") = Account(name, AuthTokenBlocking.ACCOUNT_TYPE)
 
     private fun authAccount() = AuthAccount(
@@ -132,21 +195,53 @@ class AuthTokenBlockingTest {
         }
     }
 
-    private class BlockingReplacementTokenProvider : AccountAuthTokenProvider {
+    private class BlockingReplacementTokenProvider(
+        private val blockedRequest: Int
+    ) : AccountAuthTokenProvider {
         val replacementRequested = CountDownLatch(1)
         val releaseReplacement = CountDownLatch(1)
+
+        @Volatile
+        var interrupted = false
         private var requests = 0
 
         override fun getAuthToken(account: Account): String {
             requests++
-            if (requests == 1) {
+            if (requests < blockedRequest) {
                 return "expired-token"
             }
             replacementRequested.countDown()
-            check(releaseReplacement.await(5, TimeUnit.SECONDS))
+            try {
+                check(releaseReplacement.await(5, TimeUnit.SECONDS))
+            } catch (e: InterruptedException) {
+                interrupted = true
+                // AccountManager reports an interrupted wait as OperationCanceledException.
+                throw OperationCanceledException(e)
+            }
             return "fresh-token"
         }
 
         override fun invalidateAuthToken(token: String) = Unit
+    }
+
+    private class PendingAccountManagerFuture : AccountManagerFuture<Bundle> {
+        private val task = FutureTask<Bundle> { Bundle() }
+
+        // Mirrors AccountManager.AmsTask, which reports both a timeout and cancellation as OperationCanceledException.
+        override fun getResult(timeout: Long, unit: TimeUnit): Bundle = try {
+            task.get(timeout, unit)
+        } catch (_: TimeoutException) {
+            throw OperationCanceledException()
+        } catch (_: CancellationException) {
+            throw OperationCanceledException()
+        }
+
+        override fun getResult(): Bundle = task.get()
+
+        override fun cancel(mayInterruptIfRunning: Boolean) = task.cancel(mayInterruptIfRunning)
+
+        override fun isCancelled() = task.isCancelled
+
+        override fun isDone() = task.isDone
     }
 }

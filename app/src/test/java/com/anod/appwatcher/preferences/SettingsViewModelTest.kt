@@ -273,7 +273,8 @@ class SettingsViewModelTest {
 
         for (from in 0..4) {
             for (to in 0..4) {
-                preferences.themeIndex = from
+                send(SettingsViewEvent.UpdateTheme(from))
+                assertEquals("starting theme $from -> $to", from, preferences.themeIndex)
                 actions.clear()
 
                 send(SettingsViewEvent.UpdateTheme(to))
