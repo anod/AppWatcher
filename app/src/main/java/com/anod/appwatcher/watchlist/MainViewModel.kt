@@ -148,6 +148,17 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 }
         }
 
+        viewModelScope.launch {
+            // Access regained by any flow ends the current loss, so the next loss prompts again.
+            prefs.changes
+                .filter { it == Preferences.INACCESSIBLE_ACCOUNT_NAME }
+                .collect {
+                    if (!prefs.isAccountSignInRequired) {
+                        signInPrompted = false
+                    }
+                }
+        }
+
         if (viewState.account == null || prefs.isDeviceRegistrationRequired || prefs.isAccountSignInRequired) {
             requestAccountSelection()
         }
@@ -203,10 +214,8 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         if (viewState.account != prefs.account) {
             viewState = viewState.copy(account = prefs.account)
         }
-        // Sync may have lost account access while this screen stayed in memory; prompt once until access returns.
-        if (!prefs.isAccountSignInRequired) {
-            signInPrompted = false
-        } else if (!signInPrompted) {
+        // Sync may have lost account access while this screen stayed in memory; prompt once per loss.
+        if (prefs.isAccountSignInRequired && !signInPrompted) {
             requestAccountSelection()
         }
         initAccount()

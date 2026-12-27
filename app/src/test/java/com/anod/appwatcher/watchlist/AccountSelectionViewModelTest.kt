@@ -15,6 +15,7 @@ import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.CheckTokenResult
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
@@ -71,6 +72,7 @@ class AccountSelectionViewModelTest {
     private val viewModelStore = ViewModelStore()
     private lateinit var preferences: Preferences
     private lateinit var database: AppsDatabase
+    private lateinit var authToken: AuthTokenBlocking
     private lateinit var viewModel: MainViewModel
     private var originalCrashReports = false
     private var originalUpdateFrequency = 0
@@ -98,7 +100,7 @@ class AccountSelectionViewModelTest {
         database = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java)
             .allowMainThreadQueries()
             .build()
-        val authToken = AuthTokenBlocking.create(tokenProvider, preferences)
+        authToken = AuthTokenBlocking.create(tokenProvider, preferences)
         val initializer = AuthAccountInitializer(
             preferences,
             authToken,
@@ -307,11 +309,14 @@ class AccountSelectionViewModelTest {
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals("Returning from the chooser must not reopen it", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
 
-        assertTrue(preferences.saveAccountSignInRequired(account, false))
-        viewModel.handleEvent(MainViewEvent.OnResume)
+        // Another screen's token refresh restores access while this screen stays resumed, then sync loses it again.
+        assertTrue(authToken.refreshToken(account) is CheckTokenResult.Success)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue(preferences.saveAccountSignInRequired(account, true))
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals("Access lost again must prompt again", firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+        viewModel.handleEvent(MainViewEvent.OnResume)
+        assertEquals("The new loss prompts only once", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
     }
 
     @Test

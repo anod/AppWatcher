@@ -90,6 +90,25 @@ class AuthTokenBlockingTest {
     }
 
     @Test
+    fun lateResultsForReplacedAccountKeepSavedAccountPaused() = runBlocking {
+        val saved = authAccount().copy(name = "b@example.com")
+        preferences.account = saved
+        val provider = AccessTogglingTokenProvider()
+        val authToken = AuthTokenBlocking.create(provider, preferences)
+        provider.accessible = false
+        authToken.checkToken(account(saved.name))
+        assertTrue(preferences.isAccountSignInRequired)
+
+        val lostAccess = authToken.checkToken(account())
+        assertTrue((lostAccess as CheckTokenResult.Error).error is CheckTokenError.NoAccount)
+        assertTrue("A replaced account's lost access must not replace the saved account's pause", preferences.isAccountSignInRequired)
+
+        provider.accessible = true
+        assertTrue(authToken.refreshToken(account()) is CheckTokenResult.Success)
+        assertTrue("A replaced account's refresh must not resume the saved account", preferences.isAccountSignInRequired)
+    }
+
+    @Test
     fun failedVisibilityCheckKeepsOriginalAuthenticatorError() = runBlocking {
         preferences.account = authAccount()
         val failure = AuthenticatorException("bind failure")
