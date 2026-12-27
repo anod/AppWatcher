@@ -99,7 +99,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
-    private var signInPrompted = false
+    private var promptedSignInLoss = -1
 
     init {
         viewState = MainViewState(
@@ -148,17 +148,6 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 }
         }
 
-        viewModelScope.launch {
-            // Access regained by any flow ends the current loss, so the next loss prompts again.
-            prefs.changes
-                .filter { it == Preferences.INACCESSIBLE_ACCOUNT_NAME }
-                .collect {
-                    if (!prefs.isAccountSignInRequired) {
-                        signInPrompted = false
-                    }
-                }
-        }
-
         if (viewState.account == null || prefs.isDeviceRegistrationRequired || prefs.isAccountSignInRequired) {
             requestAccountSelection()
         }
@@ -190,10 +179,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
             is MainViewEvent.NavigateToTag -> emitAction(MainViewAction.NavigateToTag(tag = event.tag))
             MainViewEvent.ChooseAccount -> {
-                // An explicit chooser launch is the prompt for the current loss of access.
-                if (prefs.isAccountSignInRequired) {
-                    signInPrompted = true
-                }
+                markSignInPrompted()
                 emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
             }
             is MainViewEvent.NotificationPermissionResult -> onNotificationResult(event.enabled)
@@ -215,7 +201,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             viewState = viewState.copy(account = prefs.account)
         }
         // Sync may have lost account access while this screen stayed in memory; prompt once per loss.
-        if (prefs.isAccountSignInRequired && !signInPrompted) {
+        if (prefs.isAccountSignInRequired && prefs.accountSignInLoss != promptedSignInLoss) {
             requestAccountSelection()
         }
         initAccount()
@@ -306,7 +292,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 if (userInitiated) {
                     // Re-opening the chooser for the account just picked would loop.
                     pendingAccountInitialization = null
-                    signInPrompted = true
+                    markSignInPrompted()
                     viewState = viewState.copy(account = prefs.account, accountInitializedRetries = 0)
                     showAccountErrorToast("")
                 } else {
@@ -330,13 +316,20 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private fun requestAccountSelection() {
         pendingAccountInitialization = null
-        signInPrompted = true
+        markSignInPrompted()
         viewState = viewState.copy(
             account = prefs.account,
             accountInitializedRetries = 0
         )
         showAccountErrorToast("")
         emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
+    }
+
+    // Only a chooser shown while sign-in is required answers the current loss; a later loss prompts again.
+    private fun markSignInPrompted() {
+        if (prefs.isAccountSignInRequired) {
+            promptedSignInLoss = prefs.accountSignInLoss
+        }
     }
 
     private suspend fun scheduleRefresh() {

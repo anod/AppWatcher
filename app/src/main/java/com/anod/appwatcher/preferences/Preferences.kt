@@ -119,6 +119,11 @@ class Preferences(
     // Serializes pause writes so each one checks the saved account it applies to.
     private val inaccessibleAccountLock = Any()
 
+    /** Advances in memory each time a loss of access is recorded, so a screen can prompt once per loss. */
+    @Volatile
+    var accountSignInLoss = 0
+        private set
+
     /**
      * Records that [account] lost access, or clears that once it regains access. Results for an account
      * that is no longer saved are ignored, so a late result cannot pause or resume the saved account.
@@ -132,6 +137,10 @@ class Preferences(
                 val savedAccount = accountSnapshot
                 if (savedAccount?.name != account.name || savedAccount.type != account.type) {
                     return@withContext true
+                }
+                if (required) {
+                    // Advanced before the commit, so a visible pause never carries an older loss.
+                    accountSignInLoss++
                 }
                 devicePreferences.edit().apply {
                     if (required) {
@@ -366,7 +375,7 @@ class Preferences(
         private const val DEVICE_REGISTRATION_PENDING = "device_registration_pending"
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
-        const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
+        private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"
         private const val SORT_INDEX = "sort_index"

@@ -47,6 +47,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -309,14 +310,33 @@ class AccountSelectionViewModelTest {
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals("Returning from the chooser must not reopen it", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
 
-        // Another screen's token refresh restores access while this screen stays resumed, then sync loses it again.
+        // Another screen's token refresh restores access while this screen stays resumed, and sync loses it again
+        // before any preference callback reaches this screen.
         assertTrue(authToken.refreshToken(account) is CheckTokenResult.Success)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertTrue(preferences.saveAccountSignInRequired(account, true))
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals("Access lost again must prompt again", firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
         viewModel.handleEvent(MainViewEvent.OnResume)
         assertEquals("The new loss prompts only once", null, awaitAccountSelectionRequest(viewModel, timeoutMillis = 500))
+    }
+
+    @Test
+    fun firstLossAfterStartupAccountSelectionRequestsAccountSelection() = runBlocking {
+        preferences.account = null
+        preferences.versionCode = 0
+        tokenProvider.releaseFirst.countDown()
+        val reopened = MainViewModel()
+        viewModelStore.put("reopened", reopened)
+        assertNotNull("A missing account requests selection", awaitAccountSelectionRequest(reopened))
+
+        reopened.handleEvent(
+            MainViewEvent.SetAccount(AccountSelectionResult.Success(Account(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE)))
+        )
+        awaitUpgradeCheck()
+        assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
+        reopened.handleEvent(MainViewEvent.OnResume)
+
+        assertEquals("The startup prompt must not consume a later loss", firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
     }
 
     @Test
