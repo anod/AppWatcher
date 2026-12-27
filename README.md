@@ -44,6 +44,11 @@ or paste multiple repositories, one per line. Already watched repositories are m
 repository URLs are imported. Non-GitHub sources, credentials, APK choices, and version
 filters are not imported.
 
+**Settings > List backup** exports and restores the combined Play Store and GitHub
+watchlist, including tags and the last tracked release. Restoring a nonempty App Watcher
+backup replaces the list. Release notes are not in the backup; the next refresh rebuilds
+them from the GitHub feed. Obtainium imports only add the repositories you select.
+
 ## Build
 
 1. Checkout
