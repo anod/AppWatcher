@@ -46,6 +46,7 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
     private val authToken: AuthTokenBlocking by inject()
     private val context: Context by inject()
     private var retryAccount: Account? = null
+    private var initializationAttempt = 0
 
     init {
         viewState = PlayAccess.Required
@@ -102,11 +103,13 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
     }
 
     private fun initialize(account: Account, userInitiated: Boolean) {
+        val attempt = ++initializationAttempt
         retryAccount = null
         viewState = PlayAccess.Checking
         viewModelScope.launch {
             try {
                 initializer.initialize(account, userInitiated)
+                currentCoroutineContext().ensureActive()
             } catch (e: AuthTokenStartIntent) {
                 currentCoroutineContext().ensureActive()
                 if (userInitiated) {
@@ -117,6 +120,8 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
                 }
                 return@launch
             } catch (e: CancellationException) {
+                // Another screen can supersede sign-in without clearing this view model.
+                if (attempt == initializationAttempt) viewState = PlayAccess.Required
                 throw e
             } catch (_: AccountSessionBusyException) {
                 showError(R.string.sync_in_progress_retry, account)
@@ -127,7 +132,6 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
                 showError(if (networkConnection.isNetworkAvailable) R.string.failed_gain_access else R.string.check_connection, account)
                 return@launch
             }
-            currentCoroutineContext().ensureActive()
             viewState = PlayAccess.Ready
             emitAction(PlayAccountAction.Initialized)
             SyncScheduler(context).afterPlaySignIn(prefs) {

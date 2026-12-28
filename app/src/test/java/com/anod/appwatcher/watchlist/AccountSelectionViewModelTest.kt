@@ -260,14 +260,43 @@ class AccountSelectionViewModelTest {
         assertEquals(PlayAccess.Required, model.viewState)
         assertEquals(null, preferences.account)
 
-        val result = AccountSelectionResult.Success(Account(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE))
-        model.handleEvent(PlayAccountEvent.Selected(result))
+        model.selectPlayAccount(firstAccount)
         assertEquals(PlayAccess.Checking, model.viewState)
         tokenProvider.releaseFirst.countDown()
         assertEquals(PlayAccess.Ready, model.awaitAccess())
         assertEquals(firstAccount, preferences.account?.name)
         assertEquals(1, dfeApi.checkInCalls)
         assertEquals(1, dfeApi.uploadCalls)
+    }
+
+    @Test
+    fun retainedPlayListCanCheckAccessAfterMainReplacesItsSignIn() = runBlocking {
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.selectPlayAccount(firstAccount)
+        awaitFirstToken()
+        assertEquals(PlayAccess.Checking, model.viewState)
+
+        selectAccount(secondAccount)
+        awaitAccount(secondAccount)
+        assertEquals(PlayAccess.Required, model.viewState)
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(listOf(firstAccount, secondAccount), tokenProvider.requestedAccounts)
+    }
+
+    @Test
+    fun cancelledPlaySelectionDoesNotResetItsReplacement() = runBlocking {
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.selectPlayAccount(firstAccount)
+        awaitFirstToken()
+        val nextAccess = async(Dispatchers.Unconfined) { model.viewStates.first { it != PlayAccess.Checking } }
+
+        model.selectPlayAccount(secondAccount)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(PlayAccess.Ready, nextAccess.await())
+        assertEquals(secondAccount, preferences.account?.name)
     }
 
     @Test
@@ -279,8 +308,7 @@ class AccountSelectionViewModelTest {
         notifications.areNotificationsEnabled = false
         val model = PlayAccountViewModel()
         viewModelStore.put("play", model)
-        val result = AccountSelectionResult.Success(Account(secondAccount, AuthTokenBlocking.ACCOUNT_TYPE))
-        model.handleEvent(PlayAccountEvent.Selected(result))
+        model.selectPlayAccount(secondAccount)
         assertEquals(PlayAccess.Ready, model.awaitAccess())
         assertEquals(PlayAccountAction.Initialized, withTimeout(5_000) { model.viewActions.first() })
         assertEquals(PlayAccountAction.RequestNotificationPermission, withTimeout(5_000) { model.viewActions.first() })
@@ -299,8 +327,7 @@ class AccountSelectionViewModelTest {
         tokenProvider.tokenUnavailable = true
         val model = PlayAccountViewModel()
         viewModelStore.put("play", model)
-        val result = AccountSelectionResult.Success(Account(secondAccount, AuthTokenBlocking.ACCOUNT_TYPE))
-        model.handleEvent(PlayAccountEvent.Selected(result))
+        model.selectPlayAccount(secondAccount)
         assertEquals(PlayAccess.Failed, model.awaitAccess())
         tokenProvider.tokenUnavailable = false
         model.handleEvent(PlayAccountEvent.Retry)
@@ -332,6 +359,10 @@ class AccountSelectionViewModelTest {
         model.handleEvent(PlayAccountEvent.Retry)
         assertEquals(PlayAccess.Ready, model.awaitAccess())
         assertEquals(listOf(firstAccount, firstAccount), tokenProvider.requestedAccounts)
+    }
+
+    private fun PlayAccountViewModel.selectPlayAccount(name: String) {
+        handleEvent(PlayAccountEvent.Selected(AccountSelectionResult.Success(Account(name, AuthTokenBlocking.ACCOUNT_TYPE))))
     }
 
     private suspend fun PlayAccountViewModel.awaitAccess() = withTimeout(10_000) {
