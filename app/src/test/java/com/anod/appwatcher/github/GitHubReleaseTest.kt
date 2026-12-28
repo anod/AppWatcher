@@ -5,6 +5,7 @@ import android.app.Notification
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
+import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
@@ -280,6 +281,23 @@ class GitHubReleaseTest {
         harness.preferences.isLastUpdatesViewed = true
         assertEquals(0, harness.updateCheck.perform(manual))
         assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
+    }
+
+    @Test
+    fun scheduledSyncWithPausedPlayAccountStillChecksGitHubReleases() = runBlocking {
+        assertTrue(harness.gitHub.add(repo))
+        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        AppListTable.Queries.insert(play, db)
+        assertTrue(harness.preferences.saveAccountSignInRequired(harness.preferences.account!!.toAndroidAccount(), true))
+        // Requesting a token would end the Play check as STATUS_FAILED_NO_TOKEN instead.
+        harness.requireInteraction = true
+
+        assertEquals(-1, harness.updateCheck.perform(Data.EMPTY))
+
+        val schedule = db.schedules().load().first().single()
+        assertEquals(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED, schedule.result)
+        assertEquals("GitHub releases are still checked", 1, schedule.checked)
+        assertEquals(0, harness.dfeApi.bulkDetailsCalls)
     }
 
     @Test

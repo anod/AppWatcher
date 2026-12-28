@@ -8,6 +8,7 @@ import android.provider.BaseColumns
 import android.text.format.DateUtils
 import androidx.work.Data
 import com.anod.appwatcher.BuildConfig
+import com.anod.appwatcher.accounts.AccountInaccessibleException
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.AuthTokenTimeoutException
@@ -236,6 +237,10 @@ class UpdateCheck internal constructor(
         val play = when {
             !needsPlay -> PlayResult.NotNeeded
             preferences.account == null -> PlayResult.Skipped(Schedule.STATUS_FAILED_NO_ACCOUNT)
+            !manualSync && preferences.isAccountSignInRequired -> {
+                AppLog.w("Account requires sign in, skipping scheduled Play Store check until it is accessible again", "UpdateCheck")
+                PlayResult.Skipped(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
+            }
             else -> checkPlayStoreInSession(schedule, lastUpdatesViewed)
         }
         releasePlay()
@@ -321,7 +326,9 @@ class UpdateCheck internal constructor(
 
     private fun finishSync(outcome: SyncOutcome) {
         val schedule = outcome.schedule
-        val playAccountRequired = schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT || schedule.result == Schedule.STATUS_FAILED_NO_TOKEN
+        val playAccountRequired = schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT ||
+            schedule.result == Schedule.STATUS_FAILED_NO_TOKEN ||
+            schedule.result == Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED
         context.sendBroadcast(Intent(SYNC_STOP).apply {
             `package` = context.actual.packageName
             if (outcome.updateCount >= 0) putExtra(EXTRA_UPDATES_COUNT, outcome.updateCount)
@@ -354,6 +361,8 @@ class UpdateCheck internal constructor(
                 )
             } catch (e: AuthTokenStartIntent) {
                 throw e
+            } catch (e: AccountInaccessibleException) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -362,6 +371,9 @@ class UpdateCheck internal constructor(
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
             PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
+        } catch (_: AccountInaccessibleException) {
+            AppLog.w("Account is no longer accessible, skipping Play Store check until it is selected again", "UpdateCheck")
+            PlayResult.Skipped(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
         } catch (e: AuthTokenUnavailableException) {
             AppLog.e("Cannot receive access token", e)
             PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
@@ -506,6 +518,8 @@ class UpdateCheck internal constructor(
                     includeDetails = true,
                     forUpdateCheck = false
                 ).filterDocuments(AppDetailsFilter.hasAppDetails)
+            } catch (e: AccountInaccessibleException) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -68,6 +68,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             }
 
             override fun invalidateAuthToken(token: String) = Unit
+            override fun isAccessible(account: Account) = true
         }
         return UpdateCheck(
             ApplicationContext(context),
@@ -78,7 +79,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             NetworkConnectivity(context),
             AuthAccountInitializer(
                 preferences,
-                AuthTokenBlocking.create(tokenProvider),
+                AuthTokenBlocking.create(tokenProvider, preferences),
                 dfeApi,
                 coordinator,
                 deviceRegistrationNotification
