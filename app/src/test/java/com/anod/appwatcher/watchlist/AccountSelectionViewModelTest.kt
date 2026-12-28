@@ -7,6 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import androidx.lifecycle.ViewModelStore
+import androidx.paging.LoadState
+import androidx.paging.PagingData
+import androidx.paging.PagingDataEvent
+import androidx.paging.PagingDataPresenter
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkManager
@@ -40,11 +44,13 @@ import com.anod.appwatcher.github.GitHubRelease
 import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.github.parseRepositories
+import com.anod.appwatcher.history.HistoryListViewModel
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.search.GitHubDialogEvent
 import com.anod.appwatcher.search.GitHubDialogState
 import com.anod.appwatcher.search.GitHubDialogViewModel
+import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.SearchStatus
 import com.anod.appwatcher.search.SearchViewEvent
@@ -52,6 +58,10 @@ import com.anod.appwatcher.search.SearchViewModel
 import com.anod.appwatcher.search.SearchViewState
 import com.anod.appwatcher.search.importPreview
 import com.anod.appwatcher.sync.SyncScheduler
+import com.anod.appwatcher.utils.date.UploadDateParserCache
+import com.anod.appwatcher.wishlist.WishListViewModel
+import finsky.api.DfeApi
+import finsky.protos.ResponseWrapper
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.framework.net.NetworkConnectivity
@@ -67,10 +77,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -100,6 +113,7 @@ class AccountSelectionViewModelTest {
     private val pendingFeed = CompletableDeferred<List<GitHubRelease>>()
     private val feedStarted = CompletableDeferred<Unit>()
     private val dfeApi = FakeDfeApi()
+    private val playListRequests = mutableListOf<Triple<String, String?, String>>()
     private val notifications = TestNotificationManager()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
     private val viewModelStore = ViewModelStore()
@@ -161,6 +175,20 @@ class AccountSelectionViewModelTest {
                 }
                 single { authToken }
                 single { initializer }
+                single { UploadDateParserCache() }
+                single<DfeApi> {
+                    object : DfeApi by dfeApi {
+                        override suspend fun wishlist(nextPageUrl: String): ResponseWrapper {
+                            playListRequests += Triple("wishlist", preferences.account?.name, nextPageUrl)
+                            return ResponseWrapper.getDefaultInstance()
+                        }
+
+                        override suspend fun purchaseHistory(nextPageUrl: String): ResponseWrapper {
+                            playListRequests += Triple("history", preferences.account?.name, nextPageUrl)
+                            return ResponseWrapper.getDefaultInstance()
+                        }
+                    }
+                }
                 single { NetworkConnectivity(context) }
             })
         }
@@ -267,6 +295,56 @@ class AccountSelectionViewModelTest {
         assertEquals(firstAccount, preferences.account?.name)
         assertEquals(1, dfeApi.checkInCalls)
         assertEquals(1, dfeApi.uploadCalls)
+    }
+
+    @Test
+    fun retainedPlayListsStartAtTheFirstPageForEachSelectedAccount() = runBlocking {
+        val model = PlayAccountViewModel()
+        val wishlist = WishListViewModel()
+        val history = HistoryListViewModel()
+        viewModelStore.put("play", model)
+        viewModelStore.put("wishlist", wishlist)
+        viewModelStore.put("history", history)
+        tokenProvider.releaseFirst.countDown()
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        repeat(2) {
+            loadPlayList(wishlist.pagingData)
+            loadPlayList(history.pagingData)
+        }
+        assertTrue(preferences.saveAccountSignInRequired(Account(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE), required = true))
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Required, model.viewState)
+        model.selectPlayAccount(secondAccount)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        loadPlayList(wishlist.pagingData)
+        loadPlayList(history.pagingData)
+        assertEquals(
+            listOf(
+                Triple("wishlist", firstAccount, ""),
+                Triple("history", firstAccount, ""),
+                Triple("wishlist", secondAccount, ""),
+                Triple("history", secondAccount, "")
+            ),
+            playListRequests
+        )
+    }
+
+    private suspend fun loadPlayList(flow: Flow<PagingData<ListItem>>) = coroutineScope {
+        val presenter = object : PagingDataPresenter<ListItem>() {
+            override suspend fun presentPagingDataEvent(event: PagingDataEvent<ListItem>) = Unit
+        }
+        val collection = launch(Dispatchers.Main.immediate) { presenter.collectFrom(flow.first()) }
+        try {
+            withTimeout(5_000) {
+                while (presenter.loadStateFlow.value?.refresh !is LoadState.NotLoading) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+        } finally {
+            collection.cancelAndJoin()
+        }
     }
 
     @Test

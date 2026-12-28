@@ -11,6 +11,8 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import androidx.paging.filter
+import com.anod.appwatcher.accounts.PlayListPager
+import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.observePackages
@@ -19,6 +21,7 @@ import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.updateRowId
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.date.UploadDateParserCache
+import com.anod.appwatcher.utils.prefs
 import finsky.api.DfeApi
 import finsky.api.FilterComposite
 import finsky.api.FilterPredicate
@@ -26,6 +29,7 @@ import info.anodsplace.framework.content.InstalledApps
 import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.playstore.AppDetailsFilter
 import info.anodsplace.playstore.AppNameFilter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -59,16 +63,11 @@ class WishListViewModel : BaseFlowViewModel<WishListState, WishListEvent, Screen
         viewState = WishListState()
     }
 
-    private var _pagingData: Flow<PagingData<ListItem>>? = null
+    private val pager = PlayListPager(viewModelScope, ::createPager)
     val pagingData: Flow<PagingData<ListItem>>
-        get() {
-            if (_pagingData == null) {
-                _pagingData = createPager()
-            }
-            return _pagingData!!
-        }
+        get() = pager.forAccount(prefs.account?.toAndroidAccount())
 
-    private fun createPager() = Pager(
+    private fun createPager(cacheScope: CoroutineScope) = Pager(
         PagingConfig(
             pageSize = 10,
             enablePlaceholders = false,
@@ -83,7 +82,7 @@ class WishListViewModel : BaseFlowViewModel<WishListState, WishListEvent, Screen
         )
     }
         .flow
-        .cachedIn(viewModelScope)
+        .cachedIn(cacheScope)
         .combine(
             flow = viewStates.map { it.nameFilter }.distinctUntilChanged()
         ) { pageData, nameFilter ->
