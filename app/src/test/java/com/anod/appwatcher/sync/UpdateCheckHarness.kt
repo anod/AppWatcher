@@ -2,16 +2,20 @@ package com.anod.appwatcher.sync
 
 import android.accounts.Account
 import android.content.Context
+import android.content.Intent
 import androidx.room.Room
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.github.GitHubFeed
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.utils.PackageStateCache
@@ -19,6 +23,7 @@ import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.DfeApi
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.net.NetworkConnectivity
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,17 +35,20 @@ import org.koin.dsl.module
  * An [UpdateCheck] for a signed-in account that is not restricted to Wi-Fi, backed by an in-memory
  * database, a fake Play Store and a recording notification manager.
  */
-internal class UpdateCheckHarness(val context: Context) {
+internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHubFeed { error("Unexpected GitHub request") }) {
     val dfeApi = FakeDfeApi()
     val notifications = TestNotificationManager()
     val database: AppsDatabase = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java)
         .allowMainThreadQueries()
         .build()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
+    val gitHub = GitHubWatchList(database, feed)
+    val coordinator = PlaySessionCoordinator()
     private val koin = koinApplication {
         modules(module { single<DfeApi> { dfeApi } })
     }
     val preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
+    var requireInteraction = false
     val updateCheck: UpdateCheck
 
     init {
@@ -48,13 +56,20 @@ internal class UpdateCheckHarness(val context: Context) {
         preferences.isWifiOnly = false
         preferences.isDriveSyncEnabled = false
         preferences.lastUpdateTime = -1L
+        updateCheck = createUpdateCheck(6.minutes)
+    }
+
+    fun createUpdateCheck(syncTimeout: Duration): UpdateCheck {
         val deviceRegistrationNotification = DeviceRegistrationNotification(ApplicationContext(context), notifications)
-        val coordinator = PlaySessionCoordinator()
         val tokenProvider = object : AccountAuthTokenProvider {
-            override fun getAuthToken(account: Account) = "token"
+            override fun getAuthToken(account: Account): String {
+                if (requireInteraction) throw AuthTokenStartIntent(Intent())
+                return "token"
+            }
+
             override fun invalidateAuthToken(token: String) = Unit
         }
-        updateCheck = UpdateCheck(
+        return UpdateCheck(
             ApplicationContext(context),
             PackageStateCache(context.packageManager),
             notifications,
@@ -71,8 +86,9 @@ internal class UpdateCheckHarness(val context: Context) {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            gitHub,
             koin.koin,
-            6.minutes
+            syncTimeout
         )
     }
 

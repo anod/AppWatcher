@@ -118,11 +118,12 @@ class AppWatcherUiTestSupport(private val compose: ComposeTestRule) {
      */
     fun returnToWatchList() {
         repeat(MAX_BACK_PRESSES) {
-            if (searchFieldCount() == 0 && hasVisibleText(text(R.string.app_name))) {
-                return
-            }
             val backArrow = compose.onAllNodesWithContentDescription(text(R.string.back))
             if (backArrow.fetchSemanticsNodes().isEmpty()) {
+                // Installed apps can include App Watcher itself, even while the toolbar still has a back arrow.
+                if (searchFieldCount() == 0 && hasVisibleText(text(R.string.app_name))) {
+                    return
+                }
                 fail("No back arrow was found while returning to the watch list")
             }
             backArrow[0].performClick()

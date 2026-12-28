@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
-import androidx.work.Operation
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AccountSessionBusyException
@@ -37,7 +36,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
@@ -144,7 +142,13 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 }
         }
 
-        if (viewState.account == null || prefs.isDeviceRegistrationRequired) {
+        if (viewState.account == null) {
+            viewModelScope.launch {
+                if (database.apps().hasGitHubApps()) {
+                    if (prefs.useAutoSync) scheduleRefresh()
+                }
+            }
+        } else if (prefs.isDeviceRegistrationRequired) {
             requestDeviceRegistration()
         }
     }
@@ -298,9 +302,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
     }
 
     private suspend fun scheduleRefresh() {
-        SyncScheduler(context)
-            .schedule(prefs.isRequiresCharging, prefs.isWifiOnly, prefs.updatesFrequency.toLong(), false)
-            .first { it !is Operation.State.IN_PROGRESS }
+        SyncScheduler(context).ensureScheduled(prefs)
     }
 
     private fun showAccountErrorToast(errorMessage: String) {

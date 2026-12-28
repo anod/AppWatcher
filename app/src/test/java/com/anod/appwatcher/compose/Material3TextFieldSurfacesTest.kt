@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.hasSetTextAction
@@ -45,6 +46,7 @@ class Material3TextFieldSurfacesTest {
             var query by remember { mutableStateOf("") }
             AppTheme(updateSystemBars = false) {
                 TopBarSearchField(
+                    focusRequester = remember { FocusRequester() },
                     query = query,
                     onValueChange = { query = it }
                 )

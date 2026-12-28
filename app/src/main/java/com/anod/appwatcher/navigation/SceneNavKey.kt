@@ -3,6 +3,7 @@ package com.anod.appwatcher.navigation
 import androidx.navigation3.runtime.NavKey
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
+import com.anod.appwatcher.search.SearchInput
 import info.anodsplace.framework.content.ScreenCommonNavKey
 import kotlinx.serialization.Serializable
 
@@ -19,7 +20,7 @@ sealed interface SceneNavKey :
     data object Main : SceneNavKey
 
     @Serializable
-    data class Search(val keyword: String = "", val focus: Boolean = false, val initiateSearch: Boolean = false, val isPackageSearch: Boolean = false, val isShareSource: Boolean = false) : SceneNavKey
+    data class Search(val input: SearchInput) : SceneNavKey
 
     @Serializable
     data object Settings : SceneNavKey

@@ -31,6 +31,9 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.database.observePackages
+import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.github.isRepositoryInput
+import com.anod.appwatcher.github.parseRepositories
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.BaseFlowViewModel
@@ -44,7 +47,9 @@ import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.framework.content.showToastAction
 import info.anodsplace.framework.content.startActivityAction
 import info.anodsplace.playstore.AppDetailsFilter
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -54,38 +59,55 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
 sealed interface SearchStatus {
     data object Loading : SearchStatus
     data class DetailsAvailable(val listItem: ListItem) : SearchStatus
-    data class NoResults(val query: String) : SearchStatus
+    data class GitHubResult(val app: App, val isWatched: Boolean) : SearchStatus
+    data class GitHubError(val query: String) : SearchStatus
+    data class GitHubDialog(val state: GitHubDialogState) : SearchStatus
+    data object Add : SearchStatus
     data class NoNetwork(val query: String) : SearchStatus
     data class Error(val query: String) : SearchStatus
     data class SearchList(val query: String, val generation: Int) : SearchStatus
 }
 
 sealed interface SearchViewEvent {
-    data object NoAccount : SearchViewEvent
+    data object OpenGitHub : SearchViewEvent
+    data object DismissGitHub : SearchViewEvent
     data object OnResume : SearchViewEvent
     data object OnBackPressed : SearchViewEvent
     class SearchQueryChange(val query: String) : SearchViewEvent
     class OnSearchEnter(val query: String) : SearchViewEvent
+    class SearchPlayStore(val query: String) : SearchViewEvent
+    class SearchGitHub(val query: String) : SearchViewEvent
     class SetAccount(val result: AccountSelectionResult) : SearchViewEvent
     class SelectApp(val app: App) : SearchViewEvent
 }
 
 @Immutable
 data class SearchViewState(
-    val searchQuery: String = "",
-    val isShareSource: Boolean = false,
-    val hasFocus: Boolean = false,
-    val initiateSearch: Boolean = false,
-    val isPackageSearch: Boolean = false,
+    val input: SearchInput = SearchInput.Edit(""),
     val authenticated: Boolean = false,
-    val searchStatus: SearchStatus = SearchStatus.Loading
-)
+    val searchStatus: SearchStatus = SearchStatus.Add
+) {
+    val acceptsPlayAccount: Boolean
+        get() = when (input) {
+            is SearchInput.Edit, is SearchInput.PlayStore -> searchStatus !is SearchStatus.GitHubDialog
+            is SearchInput.GitHub, is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> false
+        }
+
+    val searchQuery: String
+        get() = when (input) {
+            is SearchInput.Edit -> input.text
+            is SearchInput.PlayStore -> input.query
+            is SearchInput.GitHub -> input.text
+            is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> ""
+        }
+}
 
 class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchViewState, SearchViewEvent, ScreenCommonAction>(), KoinComponent {
 
@@ -96,6 +118,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
 
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
+    private val gitHubWatchList: GitHubWatchList by inject()
     private val authToken: AuthTokenBlocking by inject()
     private val uploadDateParserCache: UploadDateParserCache by inject()
     private val packageManager: PackageManager by inject()
@@ -108,6 +131,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     private var searchJob: Job? = null
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
+    private var pendingPlayQuery: SearchInput.PlayStore? = null
 
     override fun onCleared() {
         searchJob?.cancel()
@@ -115,26 +139,30 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     }
 
     init {
-        viewState = initialState.copy(
-            searchStatus = if (initialState.searchQuery.isNotEmpty() && initialState.initiateSearch) SearchStatus.Loading else SearchStatus.NoResults(query = ""),
-        )
-        if (prefs.account == null || prefs.isDeviceRegistrationRequired) {
-            handleEvent(SearchViewEvent.NoAccount)
-        }
-
-        if (initialState.searchQuery.isNotEmpty() && initialState.initiateSearch) {
-            handleEvent(SearchViewEvent.OnSearchEnter(initialState.searchQuery))
-        }
+        viewState = initialState
+        onSearchRequest(initialState.input)
     }
 
     override fun handleEvent(event: SearchViewEvent) {
         when (event) {
-            SearchViewEvent.NoAccount -> emitAction(showAccountSelectionAction(prefs.account?.toAndroidAccount()))
-            SearchViewEvent.OnResume -> resumeAccountInitialization()
-            is SearchViewEvent.SearchQueryChange -> viewState = viewState.copy(searchQuery = event.query)
-            is SearchViewEvent.OnSearchEnter -> onSearchRequest(event.query)
+            SearchViewEvent.OpenGitHub -> {
+                val text = viewState.searchQuery.trim()
+                if (isRepositoryInput(text)) {
+                    onSearchRequest(SearchInput.GitHub(text))
+                } else {
+                    beginSearch(viewState.input, SearchStatus.GitHubDialog(GitHubDialogState.Entry("", "")))
+                }
+            }
+            is SearchViewEvent.SearchGitHub -> onSearchRequest(SearchInput.GitHub(event.query))
+            SearchViewEvent.DismissGitHub -> onSearchRequest(SearchInput.Edit(viewState.searchQuery))
+            SearchViewEvent.OnResume -> if (viewState.acceptsPlayAccount) resumeAccountInitialization()
+            is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
+            is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
+            is SearchViewEvent.SearchPlayStore -> onSearchRequest(SearchInput.explicitPlay(event.query))
             is SearchViewEvent.SetAccount -> {
+                if (!viewState.acceptsPlayAccount) return
                 if (event.result is AccountSelectionResult.Error) {
+                    pendingPlayQuery = null
                     onAccountSelectError(event.result.errorMessage)
                 } else if (event.result is AccountSelectionResult.Success) {
                     onAccountSelected(
@@ -142,6 +170,8 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                         userInitiated = true,
                         resumingInteractiveAuth = false
                     )
+                } else {
+                    pendingPlayQuery = null
                 }
             }
 
@@ -165,11 +195,63 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         }
     }
 
-    private fun onSearchRequest(query: String) {
+    private fun beginSearch(input: SearchInput, status: SearchStatus) {
         searchJob?.cancel()
+        pendingPlayQuery = null
+        viewState = viewState.copy(input = input, searchStatus = status)
+        if (!viewState.acceptsPlayAccount) {
+            accountInitializationJob?.cancel()
+            pendingAccountInitialization = null
+        }
+    }
+
+    private fun onSearchRequest(input: SearchInput) {
+        beginSearch(input, SearchStatus.Add)
+        when (input) {
+            is SearchInput.Edit -> Unit
+            is SearchInput.PlayStore -> searchPlayStore(input)
+            is SearchInput.GitHub -> searchGitHub(input.text)
+            is SearchInput.ObtainiumExport -> showGitHubDialog(GitHubDialogState.Reading(input.uri))
+            SearchInput.UnreadableExport -> showGitHubDialog(GitHubDialogState.Entry("", context.getString(R.string.failed_to_read_file)))
+        }
+    }
+
+    private fun showGitHubDialog(state: GitHubDialogState) {
+        viewState = viewState.copy(searchStatus = SearchStatus.GitHubDialog(state))
+    }
+
+    private fun searchGitHub(input: String) {
+        viewState = viewState.copy(input = SearchInput.GitHub(""), searchStatus = SearchStatus.Loading)
         searchJob = viewModelScope.launch {
-            viewState = viewState.copy(searchQuery = query)
-            search(query).collect { searchStatus ->
+            val result = withContext(Dispatchers.Default) { parseRepositories(input) }
+            if (result.repositories.size != 1 || result.skipped > 0) {
+                showGitHubDialog(result.importPreview(context, database))
+                return@launch
+            }
+            val repository = result.repositories.single()
+            viewState = viewState.copy(input = SearchInput.GitHub(repository.name))
+            val preview = try {
+                gitHubWatchList.search(repository)
+            } catch (_: IOException) {
+                currentCoroutineContext().ensureActive()
+                viewState = viewState.copy(searchStatus = SearchStatus.GitHubError(repository.name))
+                return@launch
+            }
+            database.apps().observeApp(repository.id).distinctUntilChanged().collect { saved ->
+                val watched = saved != null && saved.status != App.STATUS_DELETED
+                viewState = viewState.copy(searchStatus = SearchStatus.GitHubResult(preview, watched))
+            }
+        }
+    }
+
+    private fun searchPlayStore(input: SearchInput.PlayStore) {
+        if (prefs.account == null || prefs.isDeviceRegistrationRequired) {
+            pendingPlayQuery = input
+            emitAction(showAccountSelectionAction(prefs.account?.toAndroidAccount()))
+            return
+        }
+        searchJob = viewModelScope.launch {
+            search(input).collect { searchStatus ->
                 viewState = viewState.copy(searchStatus = searchStatus)
                 if (searchStatus is SearchStatus.NoNetwork) {
                     emitAction(
@@ -192,7 +274,8 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         }
     }
 
-    private fun search(query: String): Flow<SearchStatus> = flow {
+    private fun search(input: SearchInput.PlayStore): Flow<SearchStatus> = flow {
+        val query = input.query
         val account = prefs.account?.toAndroidAccount()
         if (account == null) {
             emit(SearchStatus.Error(query = query))
@@ -201,6 +284,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         val checkTokenResult = authToken.checkToken(account)
         if (checkTokenResult is CheckTokenResult.Error) {
             if (checkTokenResult.error is CheckTokenError.RequiresInteraction) {
+                pendingPlayQuery = input
                 emitAction(startActivityAction(checkTokenResult.error.intent))
             } else if (!networkConnection.isNetworkAvailable) {
                 emit(SearchStatus.NoNetwork(query = query))
@@ -211,7 +295,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         } else {
             emit(SearchStatus.Loading)
         }
-        if (viewState.isPackageSearch) {
+        if (input is SearchInput.PlayStore.Package) {
             try {
                 val detailsUrl = App.createDetailsUrl(query)
                 val document = dfeApi.details(detailsUrl).toDocument()
@@ -228,6 +312,8 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 } else {
                     emit(SearchStatus.SearchList(query = query, generation = resetPager()))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 if (!networkConnection.isNetworkAvailable) {
                     emit(SearchStatus.NoNetwork(query = query))
@@ -240,24 +326,19 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         }
     }
 
-    private var _pagingData: Flow<PagingData<ListItem>>? = null
+    private var cachedPagingData: Flow<PagingData<ListItem>>? = null
     private var pagerGeneration = 0
-    val pagingData: Flow<PagingData<ListItem>>
-        get() {
-            if (_pagingData == null) {
-                _pagingData = createPager()
-            }
-            return _pagingData!!
-        }
+    fun pagingData(query: String): Flow<PagingData<ListItem>> =
+        cachedPagingData ?: createPager(query).also { cachedPagingData = it }
 
     private fun resetPager(): Int {
         // Trigger new pager creation
-        _pagingData = null
+        cachedPagingData = null
         pagerGeneration++
         return pagerGeneration
     }
 
-    private fun createPager() = Pager(
+    private fun createPager(query: String) = Pager(
         PagingConfig(
             pageSize = 10,
             enablePlaceholders = false,
@@ -267,7 +348,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     ) {
         SearchEndpointPagingSource(
             dfeApi = dfeApi,
-            searchQuery = viewState.searchQuery,
+            searchQuery = query,
             installedApps = installedApps,
             uploadDateParserCache = uploadDateParserCache,
         )
@@ -283,8 +364,9 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         if (accountInitializationJob?.isActive == true) {
             return
         }
+        val resumePlaySearch = pendingPlayQuery != null && !prefs.isDeviceRegistrationRequired
         val account = pendingAccountInitialization
-            ?: if (prefs.isDeviceRegistrationAuthorized) prefs.account?.toAndroidAccount() else null
+            ?: if (resumePlaySearch || prefs.isDeviceRegistrationAuthorized) prefs.account?.toAndroidAccount() else null
         if (account != null) {
             onAccountSelected(
                 account,
@@ -306,10 +388,12 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         accountInitializationJob = viewModelScope.launch {
             try {
                 accountInitializer.initialize(account, userInitiated)
+                currentCoroutineContext().ensureActive()
                 pendingAccountInitialization = null
                 viewState = viewState.copy(authenticated = true)
-                if (viewState.searchQuery.isNotEmpty()) {
-                    onSearchRequest(viewState.searchQuery)
+                pendingPlayQuery?.let { query ->
+                    pendingPlayQuery = null
+                    onSearchRequest(query)
                 }
             } catch (e: AuthTokenStartIntent) {
                 currentCoroutineContext().ensureActive()

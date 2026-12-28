@@ -7,6 +7,7 @@ import com.anod.appwatcher.database.ChangelogTable
 import info.anodsplace.framework.text.Html
 
 private val newLineRegex = Regex("\n+")
+private const val GITHUB_PREVIEW_CHARS = 2048
 
 /**
  * @author Alex Gavrishev
@@ -26,12 +27,16 @@ data class AppListItem(
     val recentFlag: Boolean
 )
 
-fun AppListItem.cleanChangeHtml(): String = if (changeDetails?.isNotBlank() == true) {
-    Html.parse(changeDetails).toString()
+fun AppListItem.cleanChangeHtml(): String {
+    val details = changeDetails ?: return ""
+    val preview = when (app.source) {
+        AppSource.GitHub -> details.take(GITHUB_PREVIEW_CHARS)
+        AppSource.PlayStore -> details
+    }
+    if (preview.isBlank()) return ""
+    return Html.parse(preview).toString()
         .replace(newLineRegex, "\n")
         .removePrefix(app.versionName + "\n")
         .removePrefix(app.versionName + ":\n")
         .trim()
-} else {
-    ""
 }

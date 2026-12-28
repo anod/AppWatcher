@@ -8,6 +8,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Update
 import androidx.room.withTransaction
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
@@ -17,6 +18,7 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.AppTag
 import com.anod.appwatcher.database.entities.PackageRowPair
 import com.anod.appwatcher.database.entities.Tag
+import com.anod.appwatcher.github.GITHUB_PREFIX
 import com.anod.appwatcher.preferences.Preferences
 import info.anodsplace.ktx.chunked
 import info.anodsplace.ktx.dayStartAgoMillis
@@ -72,6 +74,18 @@ interface AppListTable {
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
     suspend fun loadApp(appId: String): App?
 
+    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED}")
+    suspend fun gitHubApps(): List<App>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
+    suspend fun hasGitHubApps(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} NOT GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
+    suspend fun hasPlayStoreApps(): Boolean
+
+    @Update
+    suspend fun update(app: App): Int
+
     @Query("SELECT * FROM $TABLE WHERE ${BaseColumns._ID} == :rowId")
     suspend fun loadAppRow(rowId: Int): App?
 
@@ -112,7 +126,7 @@ interface AppListTable {
             "${TableColumns.APP_ID} == ${ChangelogTable.TableColumns.APP_ID} " +
             "AND ${TableColumns.VERSION_NUMBER} == ${ChangelogTable.TableColumns.VERSION_CODE} " +
             "WHERE " +
-            "CASE :includeDeleted WHEN 0 THEN ${Columns.STATUS} != ${App.STATUS_DELETED} ELSE ${Columns.STATUS} >= ${App.STATUS_NORMAL} END " +
+            "${Columns.STATUS} != ${App.STATUS_DELETED} AND ${TableColumns.APP_ID} NOT GLOB '$GITHUB_PREFIX*' " +
             "ORDER BY " +
             "CASE WHEN :sortId = 0 THEN ${Columns.TITLE} COLLATE NOCASE END ASC, " +
             "CASE WHEN :sortId = 1 THEN ${Columns.TITLE} COLLATE NOCASE END DESC, " +
@@ -120,7 +134,7 @@ interface AppListTable {
             "CASE WHEN :sortId = 3 THEN ${Columns.UPLOAD_TIMESTAMP} END DESC, " +
             "$TABLE.${BaseColumns._ID} ASC "
     )
-    fun loadAppList(includeDeleted: Boolean, sortId: Int, recentTime: Long): Cursor
+    fun loadPlaySyncList(sortId: Int, recentTime: Long): Cursor
 
     @Query(
         "SELECT COUNT(${BaseColumns._ID}) " +
@@ -206,8 +220,8 @@ interface AppListTable {
             return@withContext AppListCursor(cursor)
         }
 
-        suspend fun loadAppList(includeDeleted: Boolean, sortId: Int, table: AppListTable): AppListItemCursor = withContext(Dispatchers.IO) {
-            val cursor = table.loadAppList(includeDeleted, sortId, recentTime)
+        suspend fun loadPlaySyncList(sortId: Int, table: AppListTable): AppListItemCursor = withContext(Dispatchers.IO) {
+            val cursor = table.loadPlaySyncList(sortId, recentTime)
             return@withContext AppListItemCursor(cursor)
         }
 
@@ -298,14 +312,11 @@ interface AppListTable {
 
         suspend fun insert(app: App, db: AppsDatabase): Long = withContext(Dispatchers.IO) {
             // Skip id to apply autoincrement
-            return@withContext db.runInTransaction(Callable {
-                db.openHelper.writableDatabase.insert(
-                    TABLE,
-                    SQLiteDatabase.CONFLICT_REPLACE,
-                    app.contentValues
-                )
-            })
+            return@withContext db.runInTransaction(Callable { insertInTransaction(app, db) })
         }
+
+        internal fun insertInTransaction(app: App, db: AppsDatabase): Long =
+            db.openHelper.writableDatabase.insert(TABLE, SQLiteDatabase.CONFLICT_REPLACE, app.contentValues)
 
         suspend fun applySyncUpdates(
             updates: List<AppSyncUpdate>,
@@ -337,19 +348,17 @@ interface AppListTable {
                         "Multiple app rows matched synchronization update ${update.rowId}"
                     }
                     if (update.changelogValues != null) {
-                        val changelogRowId = writableDatabase.insert(
-                            ChangelogTable.TABLE,
-                            SQLiteDatabase.CONFLICT_REPLACE,
-                            update.changelogValues
-                        )
-                        check(changelogRowId != -1L) {
-                            "Unable to persist changelog for app row ${update.rowId}"
-                        }
+                        insertChangelogInTransaction(update.changelogValues, update.rowId, db)
                     }
                     appliedRowIds.add(update.rowId)
                 }
             }
             appliedRowIds
+        }
+
+        internal fun insertChangelogInTransaction(values: ContentValues, rowId: Long, db: AppsDatabase) {
+            val changelogRowId = db.openHelper.writableDatabase.insert(ChangelogTable.TABLE, SQLiteDatabase.CONFLICT_REPLACE, values)
+            check(changelogRowId != -1L) { "Unable to persist changelog for app row $rowId" }
         }
 
         suspend fun delete(appId: String, db: AppsDatabase): Int {

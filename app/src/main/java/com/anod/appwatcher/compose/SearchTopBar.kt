@@ -67,6 +67,7 @@ fun SearchTopBar(
             showSearch = showSearchView,
             initialSearchFocus = initialSearchFocus
         ),
+        searchFocusRequester = remember { FocusRequester() },
         modifier = modifier,
         containerColor = containerColor,
         contentColor = contentColor,
@@ -105,6 +106,7 @@ fun SearchTopBar(
 @Composable
 fun SearchTopBar(
     state: SearchTopBarState,
+    searchFocusRequester: FocusRequester,
     modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
@@ -122,6 +124,7 @@ fun SearchTopBar(
                     onValueChange = { onEvent(SearchTopBarEvent.SearchChange(it)) },
                     onSubmit = { onEvent(SearchTopBarEvent.SearchSubmit) },
                     requestFocus = requestFocus,
+                    focusRequester = searchFocusRequester,
                     contentColor = contentColor,
                     containerColor = containerColor
                 )
@@ -184,6 +187,7 @@ fun SearchTopBar(
 
 @Composable
 fun TopBarSearchField(
+    focusRequester: FocusRequester,
     query: String = "",
     onValueChange: (String) -> Unit = { },
     onSubmit: () -> Unit = { },
@@ -191,7 +195,6 @@ fun TopBarSearchField(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     requestFocus: Boolean = false
 ) {
-    val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
