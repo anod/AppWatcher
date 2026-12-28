@@ -120,7 +120,7 @@ fun MainScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (N
             listState = listState,
             listPagerFactory = listViewModel::listPagerFactory,
             onListEvent = { event ->
-                // Refresh goes through the main screen, which asks for an account while sign-in is required.
+                // Refresh goes through the main screen, which asks for an account instead of a Play-only refresh while sign-in is required.
                 if (event is WatchListEvent.Refresh) {
                     mainViewModel.handleEvent(MainViewEvent.Refresh)
                 } else {

@@ -188,11 +188,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             }
             is MainViewEvent.NotificationPermissionResult -> onNotificationResult(event.enabled)
             is MainViewEvent.OnResume -> onResume()
-            MainViewEvent.Refresh -> if (prefs.isAccountSignInRequired) {
-                requestAccountSelection()
-            } else {
-                emitAction(MainViewAction.Refresh)
-            }
+            MainViewEvent.Refresh -> refresh()
             is MainViewEvent.DrawerState -> {
                 viewState = viewState.copy(isDrawerOpen = event.isOpen)
                 emitAction(MainViewAction.DrawerState(isOpen = event.isOpen))
@@ -315,6 +311,22 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 viewState = viewState.copy(account = prefs.account, accountInitializedRetries = viewState.accountInitializedRetries - 1)
                 AppLog.e("Error retrieving authentication token ${e.message}")
                 showAccountErrorToast("")
+            }
+        }
+    }
+
+    // Lost Play access blocks only a Play-only refresh; GitHub releases refresh without Play while the sync
+    // skips the Play check on its own.
+    private fun refresh() {
+        if (!prefs.isAccountSignInRequired) {
+            emitAction(MainViewAction.Refresh)
+            return
+        }
+        viewModelScope.launch {
+            if (database.apps().hasGitHubApps()) {
+                emitAction(MainViewAction.Refresh)
+            } else {
+                requestAccountSelection()
             }
         }
     }

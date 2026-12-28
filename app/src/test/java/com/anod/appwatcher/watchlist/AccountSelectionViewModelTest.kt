@@ -639,13 +639,14 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
-    fun firstLossAfterStartupAccountSelectionRequestsAccountSelection() = runBlocking {
-        preferences.account = AuthAccount(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE, "", "", "")
+    fun firstLossAfterExplicitSignInRequestsAccountSelection() = runBlocking {
+        preferences.account = null
         preferences.versionCode = 0
         tokenProvider.releaseFirst.countDown()
         val reopened = MainViewModel()
         viewModelStore.put("reopened", reopened)
-        assertNotNull("Pending device registration requests selection", awaitAccountSelectionRequest(reopened))
+        reopened.handleEvent(MainViewEvent.ChooseAccount)
+        assertNotNull("Signing in from a signed-out launch opens the chooser", awaitAccountSelectionRequest(reopened))
 
         reopened.handleEvent(
             MainViewEvent.SetAccount(AccountSelectionResult.Success(Account(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE)))
@@ -654,7 +655,7 @@ class AccountSelectionViewModelTest {
         assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
         reopened.handleEvent(MainViewEvent.OnResume)
 
-        assertEquals("The startup prompt must not consume a later loss", firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
+        assertEquals("The sign-in chooser must not consume a later loss", firstAccount, awaitAccountSelectionRequest(reopened)?.currentAccount?.name)
     }
 
     @Test
@@ -685,6 +686,11 @@ class AccountSelectionViewModelTest {
         viewModel.handleEvent(MainViewEvent.Refresh)
 
         assertEquals(firstAccount, awaitAccountSelectionRequest(viewModel)?.currentAccount?.name)
+
+        // GitHub releases refresh without Play; the sync skips the Play check itself.
+        assertTrue(GitHubWatchList(database) { emptyList() }.add(requireNotNull(GitHubRepository.parse("Owner/Project"))))
+        viewModel.handleEvent(MainViewEvent.Refresh)
+        assertEquals(MainViewAction.Refresh, awaitAction(viewModel, MainViewAction.Refresh::class))
     }
 
     @Test
