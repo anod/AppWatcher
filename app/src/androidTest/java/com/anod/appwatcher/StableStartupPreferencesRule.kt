@@ -3,7 +3,10 @@ package com.anod.appwatcher
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.test.platform.app.InstrumentationRegistry
+import com.anod.appwatcher.accounts.AuthAccount
+import com.anod.appwatcher.preferences.Preferences
 import org.junit.rules.ExternalResource
+import org.koin.java.KoinJavaComponent.getKoin
 
 /**
  * Puts the app into a deterministic startup state for UI tests: no background update checks, no
@@ -17,6 +20,8 @@ import org.junit.rules.ExternalResource
  * before the first screen is composed. Values must be Boolean, Float, Int, Long or String.
  */
 class StableStartupPreferencesRule(private val overrides: Map<String, Any> = emptyMap()) : ExternalResource() {
+    private val prefs by lazy { getKoin().get<Preferences>() }
+    private var originalAccount: AuthAccount? = null
     private lateinit var preferences: SharedPreferences
     private lateinit var devicePreferences: SharedPreferences
     private var originalPreferences: Map<String, Any?> = emptyMap()
@@ -28,6 +33,9 @@ class StableStartupPreferencesRule(private val overrides: Map<String, Any> = emp
         devicePreferences = context.getSharedPreferences(DEVICE_PREFS_NAME, Context.MODE_PRIVATE)
         originalPreferences = HashMap<String, Any?>(preferences.all)
         originalDevicePreferences = HashMap<String, Any?>(devicePreferences.all)
+        // Application.onCreate has already cached the Play account before the test rule runs.
+        originalAccount = prefs.account
+        prefs.account = null
         devicePreferences.edit().clear().commit()
         val editor = preferences.edit()
             .putInt("update_frequency", 0)
@@ -37,6 +45,7 @@ class StableStartupPreferencesRule(private val overrides: Map<String, Any> = emp
     }
 
     override fun after() {
+        prefs.account = originalAccount
         restore(preferences, originalPreferences)
         restore(devicePreferences, originalDevicePreferences)
     }

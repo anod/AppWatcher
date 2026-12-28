@@ -1,5 +1,6 @@
 package com.anod.appwatcher.preferences
 
+import android.accounts.Account
 import android.app.Application
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
@@ -90,6 +91,7 @@ class SettingsScreenDriveSyncTest : SettingsScreenTestBase() {
 
     @Test
     fun syncNowShowsWhenTheListWasLastSynced() {
+        prefs.driveAccount = Account("drive@example.invalid", "com.google")
         prefs.isDriveSyncEnabled = true
         prefs.lastDriveSyncTime = System.currentTimeMillis()
         render()

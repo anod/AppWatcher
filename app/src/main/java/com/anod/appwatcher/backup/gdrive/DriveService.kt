@@ -144,7 +144,7 @@ class DriveService(private val credential: HttpRequestInitializer, private val a
         return intent
     }
 
-    /**
+    /*
      * Opens the file at the `uri` returned by a Storage Access Framework [Intent]
      * created by [.createFilePickerIntent] using the given `contentResolver`.
      */

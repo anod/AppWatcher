@@ -42,7 +42,7 @@ abstract class SettingsScreenTestBase {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    private val screenState = mutableStateOf(SettingsViewState(emptyList()))
+    private val screenState = mutableStateOf(SettingsViewState(emptyList(), isProgressVisible = false, areNotificationsEnabled = false, driveAccountRequest = null))
 
     protected val context: Context = ApplicationProvider.getApplicationContext()
     protected val notifications = TestNotificationManager()
@@ -68,7 +68,7 @@ abstract class SettingsScreenTestBase {
     /** Rebuilds the items from the current preferences, as the view model does whenever they change. */
     protected fun render(inProgress: Boolean = false) {
         items = preferenceItems(prefs, inProgress, GooglePlayServices(context), context, DiagnosticStorageState())
-        screenState.value = SettingsViewState(items, inProgress, notifications.areNotificationsEnabled)
+        screenState.value = SettingsViewState(items, inProgress, notifications.areNotificationsEnabled, driveAccountRequest = null)
         compose.waitForIdle()
     }
 

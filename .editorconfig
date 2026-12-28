@@ -25,6 +25,9 @@ ktlint_standard_trailing-comma-on-declaration-site = disabled
 # short inheritance lists on one line while keeping parameters on their own lines.
 ktlint_standard_wrapping = disabled
 ktlint_standard_argument-list-wrapping = disabled
+# Keep compact declarations and when branches as in the pre-2.0 Android Studio style.
+ktlint_standard_blank-line-before-declaration = disabled
+ktlint_standard_blank-line-between-when-conditions = disabled
 ktlint_standard_chain-wrapping = disabled
 ktlint_standard_class-signature = disabled
 ktlint_standard_colon-spacing = disabled

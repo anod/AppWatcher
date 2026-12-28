@@ -6,6 +6,7 @@ App Watcher Changelog
  * Track releases and prereleases from public GitHub repositories without a Google account
  * Import GitHub repositories from Obtainium links and exports
  * Keep checking GitHub for updates when Google Play needs you to sign in again
+ * Update Google Drive sign-in. Choose your backup account once in Settings to resume sync after upgrading
  * Warn when Google Drive is full or the backup account is unavailable
  * Fix a crash when selecting changelog text with a mouse or trackpad
 

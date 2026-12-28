@@ -7,11 +7,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.edit
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.GfsIdResult
 import com.anod.appwatcher.diagnostics.DiagnosticAccounts
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.model.Filters
+import com.google.android.gms.auth.GoogleAuthUtil
 import info.anodsplace.applog.AppLog
 import info.anodsplace.graphics.AdaptiveIcon
 import info.anodsplace.notification.NotificationManager
@@ -113,8 +115,13 @@ class Preferences(
             if (value == null) remove(DRIVE_SYNC_PROBLEM) else putString(DRIVE_SYNC_PROBLEM, value)
         }.apply()
 
+    internal var driveAccount: Account?
+        get() = devicePreferences.getString(DRIVE_ACCOUNT_NAME, null)?.let { Account(it, GoogleAuthUtil.GOOGLE_ACCOUNT_TYPE) }
+        set(value) = devicePreferences.edit { putString(DRIVE_ACCOUNT_NAME, value?.name) }
+
+    // Legacy installs saved the Drive switch, but only Google Sign-In knew which account was chosen.
     var isDriveAccountSignInRequired: Boolean
-        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, false)
+        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, false) || (isDriveSyncEnabled && driveAccount == null)
         set(value) = devicePreferences.edit().putBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, value).apply()
 
     val deviceConfigRevision: Int
@@ -387,6 +394,7 @@ class Preferences(
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
         private const val DRIVE_SYNC_PROBLEM = "drive_sync_problem"
+        private const val DRIVE_ACCOUNT_NAME = "drive_account_name"
         private const val DRIVE_ACCOUNT_SIGN_IN_REQUIRED = "drive_account_sign_in_required"
         private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"

@@ -1,12 +1,16 @@
 package com.anod.appwatcher.preferences
 
+import android.accounts.Account
 import android.app.Application
 import android.app.UiModeManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.R
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.model.Filters
+import com.anod.appwatcher.upgrade.UpgradeCheck
+import info.anodsplace.context.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -105,6 +109,48 @@ class PreferencesTest {
 
     @Test
     fun driveSyncSettingsPersistUnderTheirOwnKeys() = assertPersisted(driveSettings)
+
+    @Test
+    @Config(sdk = [31, 35])
+    fun upgradingFrom173KeepsThePlayRegistrationAndWaitsForExplicitDriveConsentOnlyOnce() {
+        stored.edit()
+            .putInt("version_code", 17301)
+            .putBoolean("drive_sync", true)
+            .putLong("drive_sync_time", 123L)
+            .putBoolean("wifi_only", true)
+            .commit()
+        context.getSharedPreferences(Preferences.DEVICE_PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("account_name", "play@example.invalid")
+            .putString("account_type", "com.google")
+            .putString("gfs_id", "abcd")
+            .putBoolean("device_registration_authorized", true)
+            .commit()
+
+        val upgraded = newPreferences()
+        val upgrade = UpgradeCheck(upgraded).result
+        assertTrue(upgrade.isNewVersion)
+        assertEquals(17301, upgrade.oldVersionCode)
+        assertTrue(upgraded.isDriveSyncEnabled)
+        assertTrue(upgraded.isDriveAccountSignInRequired)
+        assertEquals(null, upgraded.driveAccount)
+        assertEquals(123L, upgraded.lastDriveSyncTime)
+
+        val drive = Account("backup@example.invalid", "com.google")
+        val problems = DriveSyncProblems(ApplicationContext(context), notifications, upgraded)
+        assertTrue(problems.accountSelected(problems.beginAccountSelection(), drive))
+
+        val restarted = newPreferences()
+        assertFalse(UpgradeCheck(restarted).result.isNewVersion)
+        assertEquals("play@example.invalid", restarted.account?.name)
+        assertEquals("abcd", restarted.account?.gfsId)
+        assertTrue(restarted.isDeviceRegistrationAuthorized)
+        assertTrue(restarted.isWifiOnly)
+        assertTrue(restarted.isDriveSyncEnabled)
+        assertFalse(restarted.isDriveAccountSignInRequired)
+        assertEquals(drive, restarted.driveAccount)
+        assertFalse(stored.all.containsValue(drive.name))
+        assertEquals(-1L, restarted.lastDriveSyncTime)
+    }
 
     @Test
     fun interfaceSettingsPersistUnderTheirOwnKeys() = assertPersisted(interfaceSettings)

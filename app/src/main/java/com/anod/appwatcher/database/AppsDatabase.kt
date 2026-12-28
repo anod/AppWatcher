@@ -50,7 +50,8 @@ abstract class AppsDatabase : RoomDatabase() {
                         "`checked` INTEGER NOT NULL, " +
                         "`found` INTEGER NOT NULL, " +
                         "`unavailable` INTEGER NOT NULL, " +
-                        "PRIMARY KEY(`_id`))")
+                        "PRIMARY KEY(`_id`))"
+                )
             }
         }
 

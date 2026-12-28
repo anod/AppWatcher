@@ -25,10 +25,6 @@ import com.anod.appwatcher.sync.SyncNotification
 import com.anod.appwatcher.sync.UpdateCheckHarness
 import com.anod.appwatcher.sync.syncGDriveWithin
 import com.google.android.gms.auth.GoogleAuthException
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInAccount
-import com.google.android.gms.tasks.TaskCompletionSource
-import com.google.android.gms.tasks.Tasks
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAuthIOException
 import com.google.api.client.googleapis.json.GoogleJsonResponseException
@@ -39,7 +35,6 @@ import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.json.JsonWriter
 import info.anodsplace.notification.NotificationManager
-import info.anodsplace.playservices.GoogleSignInConnect
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -94,15 +89,11 @@ import org.robolectric.shadow.api.Shadow
     shadows = [
         BackupTransportShadow::class,
         BackupCredentialShadow::class,
-        BackupJsonWriterShadow::class,
-        BackupSignInShadow::class,
-        BackupSilentSignInShadow::class
+        BackupJsonWriterShadow::class
     ],
     instrumentedPackages = [
         "com.google.api.client",
-        "info.anodsplace.framework.json",
-        "com.google.android.gms.auth.api.signin",
-        "info.anodsplace.playservices"
+        "info.anodsplace.framework.json"
     ]
 )
 class GDriveFailureTest {
@@ -118,9 +109,8 @@ class GDriveFailureTest {
             .allowMainThreadQueries()
             .build()
         BackupTransportShadow.reset()
-        BackupSignInShadow.signedIn = true
-        BackupSignInShadow.accountLookups = 0
-        BackupSilentSignInShadow.started = CountDownLatch(1)
+        BackupCredentialShadow.accounts.clear()
+        BackupCredentialShadow.stall = false
         BackupJsonWriterShadow.cacheDir = context.cacheDir
         BackupJsonWriterShadow.evictCache = false
         BackupJsonWriterShadow.otherEvictionDir = null
@@ -247,7 +237,7 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun removedDriveAccountPausesFurtherUploadsBeforeLookingUpCachedCredentials() = runBackup {
+    fun removedDriveAccountPausesFurtherUploadsBeforeRequestingCredentials() = runBackup {
         // GoogleAccountCredential wraps auth failures in GoogleAuthIOException, which only sets the cause and has no message.
         val removedAccount = GoogleAuthIOException(GoogleAuthException("AccountNotPresent"))
         assertEquals(null, removedAccount.message)
@@ -258,13 +248,14 @@ class GDriveFailureTest {
         assertEquals(DriveSyncProblem.AccountNotPresent, DriveSyncProblem.from(syncError))
 
         withUploadService { service ->
+            BackupCredentialShadow.accounts.clear()
             assertEquals(ListenableWorker.Result.failure(), service.doWork())
-            val accountLookups = BackupSignInShadow.accountLookups
-            assertTrue(accountLookups > 0)
+            val requests = BackupCredentialShadow.accounts.toList()
+            assertEquals(setOf(account), requests.toSet())
             BackupTransportShadow.listFailure = null
 
             assertEquals(ListenableWorker.Result.failure(), service.doWork())
-            assertEquals(accountLookups, BackupSignInShadow.accountLookups)
+            assertEquals(requests, BackupCredentialShadow.accounts)
             assertEquals(null, BackupTransportShadow.uploaded)
             assertTrue(service.prefs.isDriveAccountSignInRequired)
 
@@ -280,15 +271,40 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun maintenanceSkipsMissingDriveAccountWithoutStoppingPlayUpdates() = runBackup {
+    fun legacyDriveUploadsWaitForConsentThenUseOnlyTheConfirmedAccount() = runBackup {
+        withUploadService { service ->
+            service.prefs.driveAccount = null
+            service.prefs.lastDriveSyncTime = 123L
+            repeat(2) { assertEquals(ListenableWorker.Result.failure(), service.doWork()) }
+
+            assertTrue(service.prefs.isDriveSyncEnabled)
+            assertTrue(service.prefs.isDriveAccountSignInRequired)
+            assertEquals(123L, service.prefs.lastDriveSyncTime)
+            assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifiedIds)
+            assertTrue(service.reportedErrors.isEmpty())
+            assertTrue(BackupCredentialShadow.accounts.isEmpty())
+            assertEquals(null, BackupTransportShadow.uploaded)
+
+            val chosen = Account("replacement@example.invalid", "com.google")
+            service.problems.accountSelected(service.problems.beginAccountSelection(), chosen)
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+            assertEquals(setOf(chosen), BackupCredentialShadow.accounts.toSet())
+            assertNotNull(BackupTransportShadow.uploaded)
+        }
+    }
+
+    @Test
+    fun legacyBackupDoesNotBorrowThePlayAccountOrStopPlayUpdates() = runBackup {
         val harness = UpdateCheckHarness(context)
         try {
             harness.preferences.isDriveSyncEnabled = true
-            harness.preferences.isDriveAccountSignInRequired = true
 
             assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
 
-            assertEquals(0, BackupSignInShadow.accountLookups)
+            assertTrue(BackupCredentialShadow.accounts.isEmpty())
+            assertTrue(harness.preferences.isDriveAccountSignInRequired)
+            assertNotNull(harness.preferences.account)
+            assertEquals(null, harness.preferences.driveAccount)
             assertTrue(harness.preferences.lastUpdateTime > 0)
             assertEquals(-1L, harness.preferences.lastDriveSyncTime)
         } finally {
@@ -445,14 +461,14 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun interruptedSilentSignInTimesOutDriveSync() = runBackup {
-        BackupSignInShadow.signedIn = false
-        val signIn = GDriveSilentSignIn(ApplicationContext(context))
+    fun stalledCredentialAcquisitionTimesOutDriveSync() = runBackup {
+        BackupCredentialShadow.stall = true
 
-        val completed = syncGDriveWithin(STALL_BOUND_MILLIS, { signIn.signInLocked {} }) { fail("Pending sign-in returned an account") }
+        val completed = syncGDriveWithin(STALL_BOUND_MILLIS) { sync().doSync() }
 
-        assertFalse("Pending silent sign-in must time out, not fail the sync", completed)
-        assertEquals("Silent sign-in was not reached", 0L, BackupSilentSignInShadow.started.count)
+        assertFalse("Pending authentication must time out, not fail the sync", completed)
+        assertEquals(listOf(account), BackupCredentialShadow.accounts)
+        assertEquals(null, BackupTransportShadow.uploaded)
     }
 
     @Test
@@ -535,7 +551,7 @@ class GDriveFailureTest {
         insertDeletionRecords()
         BackupTransportShadow.stall = stall
 
-        val completed = syncGDriveWithin(STALL_BOUND_MILLIS, { account }) { sync().doSync() }
+        val completed = syncGDriveWithin(STALL_BOUND_MILLIS) { sync().doSync() }
         val stalledMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - BackupTransportShadow.stallStartedAt)
 
         assertFalse("Stalled Drive sync must time out", completed)
@@ -585,6 +601,7 @@ class GDriveFailureTest {
     private suspend fun withUploadService(block: suspend (UploadServiceRun) -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val service = UploadServiceRun(Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet())))
+        service.prefs.driveAccount = account
         service.prefs.isDriveSyncEnabled = true
         val previousListener = AppLog.instance.listener
         AppLog.instance.listener = object : AppLog.Listener {
@@ -596,7 +613,7 @@ class GDriveFailureTest {
             modules(module {
                 single { service.prefs }
                 single { service.problems }
-                factory { upload() }
+                factory { (selected: Account) -> GDriveUpload(selected, ApplicationContext(context), db) }
             })
         }
         try {
@@ -839,40 +856,19 @@ class BackupTransportShadow {
 
 @Implements(GoogleAccountCredential::class, isInAndroidSdk = false)
 class BackupCredentialShadow {
+    @RealObject
+    private lateinit var credential: GoogleAccountCredential
+
     @Implementation
-    fun initialize(request: HttpRequest) = Unit
-}
-
-@Implements(GoogleSignIn::class, isInAndroidSdk = false)
-class BackupSignInShadow {
-    companion object {
-        var signedIn = true
-        var accountLookups = 0
-
-        @JvmStatic
-        @Implementation
-        fun getLastSignedInAccount(context: Context): GoogleSignInAccount? {
-            accountLookups++
-            return if (signedIn) {
-                GoogleSignInAccount.fromAccount(Account("backup-test@example.invalid", "com.google"))
-            } else {
-                null
-            }
-        }
-    }
-}
-
-@Implements(GoogleSignInConnect::class, isInAndroidSdk = false)
-class BackupSilentSignInShadow {
-    @Implementation
-    fun connectLocked(): Account {
-        started.countDown()
-        // Play services never answers this silent sign-in.
-        return Tasks.await(TaskCompletionSource<Account>().task)
+    fun initialize(request: HttpRequest) {
+        accounts += credential.selectedAccount
+        if (stall) CountDownLatch(1).await()
     }
 
     companion object {
-        @Volatile var started = CountDownLatch(1)
+        val accounts = CopyOnWriteArrayList<Account>()
+
+        @Volatile var stall = false
     }
 }
 

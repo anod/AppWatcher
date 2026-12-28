@@ -1,5 +1,6 @@
 package com.anod.appwatcher.backup.gdrive
 
+import android.accounts.Account
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.PendingIntent
@@ -94,7 +95,7 @@ class DriveSyncProblemsTest {
         val notifications = TestNotificationManager()
         val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences(notifications))
         val previous = checkNotNull(problems.syncGeneration(TAG))
-        problems.accountSelected()
+        problems.accountSelected(problems.beginAccountSelection(), Account("replacement@example.invalid", "com.google"))
         val current = checkNotNull(problems.syncGeneration(TAG))
 
         problems.notifySignInRequired(previous)
@@ -156,7 +157,7 @@ class DriveSyncProblemsTest {
         val oldGeneration = checkNotNull(problems.syncGeneration(TAG))
         problems.handle(removedAccount, TAG, oldGeneration)
 
-        problems.accountSelected()
+        problems.accountSelected(problems.beginAccountSelection(), Account("replacement@example.invalid", "com.google"))
         val replacementGeneration = checkNotNull(problems.syncGeneration(TAG))
         val notificationCount = notifications.posted.size
         problems.handle(removedAccount, TAG, oldGeneration)
@@ -172,8 +173,28 @@ class DriveSyncProblemsTest {
         assertEquals(notificationCount + 1, notifications.posted.size)
     }
 
-    private fun preferences(notifications: NotificationManager) = Preferences(app, notifications, scope, DiagnosticAllowlist(emptySet()))
-        .apply { isDriveSyncEnabled = true }
+    @Test
+    fun disabledAndReplacedAccountsRejectStaleConsentAndCredentials() {
+        val notifications = TestNotificationManager()
+        val preferences = preferences(notifications)
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+        val old = checkNotNull(problems.syncGeneration(TAG))
+        val first = problems.beginAccountSelection()
+        problems.disable()
+        assertFalse(problems.accountSelected(first, Account("stale@example.invalid", "com.google")))
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertEquals(null, preferences.driveAccount)
+
+        val chosen = Account("replacement@example.invalid", "com.google")
+        assertTrue(problems.accountSelected(problems.beginAccountSelection(), chosen))
+        assertEquals(null, problems.accountForSync(old))
+        assertEquals(chosen, problems.accountForSync(checkNotNull(problems.syncGeneration(TAG))))
+    }
+
+    private fun preferences(notifications: NotificationManager) = Preferences(app, notifications, scope, DiagnosticAllowlist(emptySet())).apply {
+        driveAccount = Account("drive@example.invalid", "com.google")
+        isDriveSyncEnabled = true
+    }
 
     private companion object {
         const val TAG = "DriveSyncProblemsTest"

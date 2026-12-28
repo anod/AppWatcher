@@ -53,11 +53,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         val generation = driveSyncProblems.syncGeneration(TAG) ?: return Result.failure()
         AppLog.d("DriveSync perform upload")
 
-        val googleAccount = GDriveSignIn.getLastSignedInAccount(applicationContext)
-        if (googleAccount == null) {
-            AppLog.e("Account is null")
-            return Result.failure()
-        }
+        val googleAccount = driveSyncProblems.accountForSync(generation) ?: return Result.failure()
 
         val worker = get<GDriveUpload> { parametersOf(googleAccount) }
         try {

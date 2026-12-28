@@ -82,9 +82,11 @@ Obtainium imports only add the repositories you select.
     ```
 
 Dependency updates prefer stable releases. Material3 stays on the release the Compose BOM pairs
-with its Compose Foundation line (currently 1.5.0 with Foundation 1.13.x). Google Play services Auth
-remains on 21.6.0 because 22.0.0 removes the Google Sign-In APIs used by Drive backup. Moving
-that dependency forward requires migrating the sign-in flow to Credential Manager.
+with its Compose Foundation line (currently 1.5.0 with Foundation 1.13.x). Drive backup uses
+Credential Manager for account selection and Google Identity Services for Drive app-data consent.
+Google Services must generate `default_web_client_id` from the Web OAuth client for each build.
+After upgrading from legacy Google Sign-In, choose the Drive account once in Settings to resume
+backup. This account is stored only on the device and is independent of the Play Store account.
 
 ## Local sync diagnostics
 

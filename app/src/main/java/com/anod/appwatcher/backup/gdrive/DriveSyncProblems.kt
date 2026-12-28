@@ -1,5 +1,6 @@
 package com.anod.appwatcher.backup.gdrive
 
+import android.accounts.Account
 import android.app.PendingIntent
 import android.content.Intent
 import androidx.core.app.NotificationCompat
@@ -82,11 +83,15 @@ class DriveSyncProblems(
 
     fun syncSucceeded(generation: Int) {
         synchronized(lock) {
-            if (generation == accountGeneration && !preferences.isDriveAccountSignInRequired) {
+            if (canRequestAuthorization(generation)) {
                 preferences.lastDriveSyncTime = System.currentTimeMillis()
                 clear()
             }
         }
+    }
+
+    fun accountForSync(generation: Int): Account? = synchronized(lock) {
+        if (canRequestAuthorization(generation)) preferences.driveAccount else null
     }
 
     fun canRequestAuthorization(generation: Int): Boolean = synchronized(lock) {
@@ -99,13 +104,26 @@ class DriveSyncProblems(
         }
     }
 
-    fun accountSelected() {
+    fun beginAccountSelection(): Int = synchronized(lock) { ++accountGeneration }
+
+    fun accountSelected(generation: Int, account: Account): Boolean = synchronized(lock) {
+        if (generation != accountGeneration) return@synchronized false
+        accountGeneration++
+        if (preferences.isDriveAccountSignInRequired || preferences.driveAccount != account) {
+            preferences.lastDriveSyncTime = -1L
+        }
+        preferences.driveAccount = account
+        preferences.isDriveAccountSignInRequired = false
+        preferences.isDriveSyncEnabled = true
+        clear()
+        true
+    }
+
+    fun disable() {
         synchronized(lock) {
             accountGeneration++
-            if (preferences.isDriveAccountSignInRequired) {
-                preferences.lastDriveSyncTime = -1L
-                preferences.isDriveAccountSignInRequired = false
-            }
+            preferences.isDriveSyncEnabled = false
+            preferences.driveAccount = null
             clear()
         }
     }
