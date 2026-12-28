@@ -55,8 +55,8 @@ android {
         applicationId = "com.anod.appwatcher"
         minSdk = 31
         targetSdk = 36
-        versionCode = 17204
-        versionName = "1.7.2"
+        versionCode = 18000
+        versionName = "1.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DIAGNOSTIC_ACCOUNT_HASHES", "\"$diagnosticAccountHashes\"")
     }
