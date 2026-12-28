@@ -177,7 +177,7 @@ class AppWatcherUiTestSupport(private val compose: ComposeTestRule) {
     fun dismissExternalAccountPicker() {
         val targetPackage = targetContext.packageName
         repeat(3) {
-            if (device.currentPackageName != targetPackage || device.hasObject(By.text(text(R.string.choose_an_account)))) {
+            if (device.currentPackageName != targetPackage) {
                 device.pressBack()
                 device.wait(Until.hasObject(By.pkg(targetPackage)), 5_000)
             }

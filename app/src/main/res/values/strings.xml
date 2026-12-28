@@ -5,7 +5,10 @@
     <string name="menu_tag_apps">Tag apps</string>
     <string name="menu_edit">Edit</string>
     <string name="menu_refresh">Refresh</string>
-    <string name="failed_gain_access">Please allow access and select an account. This required in order to communicate with Google Play Store.</string>
+    <string name="failed_gain_access">Couldn’t access Google Play. Check your account.</string>
+    <string name="play_account_required">Sign in to Google Play to view this list.</string>
+    <string name="play_account_import">Sign in to Google Play to import installed apps.</string>
+    <string name="play_account_refresh">Sign in to Google Play to check for app updates.</string>
     <string name="sync_in_progress_retry">A refresh is in progress. Try changing the account again when it finishes.</string>
     <string name="search_action">Search</string>
     <string name="search_for_app">Search for an application and click on it to add to the watch list.\n( Tip: you can add apps directly from Play Store using \"Share\" button )</string>

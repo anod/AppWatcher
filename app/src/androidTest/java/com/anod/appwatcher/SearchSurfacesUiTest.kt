@@ -1,5 +1,9 @@
 package com.anod.appwatcher
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.IntentFilter
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
@@ -14,10 +18,13 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.github.GitHubRelease
 import com.anod.appwatcher.github.GitHubWatchList
 import java.time.Instant
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -89,6 +96,48 @@ class SearchSurfacesUiTest {
             assertTextExists(compose.activity.getString(R.string.github_import_count, 1))
         } finally {
             koin.declare(original)
+        }
+    }
+
+    @Test
+    fun signedOutPlayListsKeepAccountActionAfterCancellation(): Unit = with(support) {
+        listOf(R.string.navdrawer_item_wishlist, R.string.navdrawer_item_purchases).forEach { title ->
+            openDrawerItem(text(title), fromEnd = false)
+            waitForText(text(R.string.play_account_required))
+            compose.onNodeWithText(text(R.string.retry)).assertDoesNotExist()
+            chooseAccountAndCancel()
+            assertTextExists(text(R.string.play_account_required))
+            returnToWatchList()
+        }
+    }
+
+    @Test
+    fun signedOutInstalledAppsOnlyRequireAnAccountForImport(): Unit = with(support) {
+        openDrawerItem(text(R.string.installed), fromEnd = false)
+        compose.onNodeWithText(text(R.string.play_account_import)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.import_mode)).performClick()
+        waitForText(text(R.string.play_account_import))
+        compose.onNodeWithText(text(R.string.import_action)).assertDoesNotExist()
+        chooseAccountAndCancel()
+        assertTextExists(text(R.string.play_account_import))
+    }
+
+    private fun chooseAccountAndCancel() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val picker = AccountSelectionRequest().createIntent(compose.activity, null)
+        val canceled = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+        val monitor = picker.component?.let {
+            instrumentation.addMonitor(it.className, canceled, true)
+        } ?: instrumentation.addMonitor(IntentFilter(requireNotNull(picker.action)), canceled, true)
+        try {
+            val choose = compose.onNodeWithText(support.text(R.string.choose_an_account))
+            choose.performClick()
+            compose.waitUntil(5_000) { monitor.hits > 0 }
+            compose.waitForIdle()
+            choose.assertIsDisplayed()
+            assertEquals(1, monitor.hits)
+        } finally {
+            instrumentation.removeMonitor(monitor)
         }
     }
 

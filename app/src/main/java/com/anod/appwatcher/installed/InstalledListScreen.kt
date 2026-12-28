@@ -1,6 +1,6 @@
 package com.anod.appwatcher.installed
 
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.navigationBars
@@ -26,6 +26,10 @@ import androidx.navigation3.runtime.NavKey
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.PlayAccess
+import com.anod.appwatcher.accounts.PlayAccountEvent
+import com.anod.appwatcher.accounts.PlayAccountPrompt
+import com.anod.appwatcher.accounts.playAccountViewModel
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.navigation.SceneNavKey
@@ -56,6 +60,8 @@ fun InstalledListScreenScene(
         key = SceneNavKey.Installed.toString()
     )
     val screenState by viewModel.viewStates.collectAsState(initial = viewModel.viewState)
+    val account = playAccountViewModel { viewModel.handleEvent(InstalledListEvent.AccountInitialized) }
+    val access by account.viewStates.collectAsState()
 
     val pagingSourceConfig = WatchListPagingSource.Config(
         filterId = Filters.ALL,
@@ -72,6 +78,8 @@ fun InstalledListScreenScene(
     ) {
         InstalledListScreen(
             screenState = screenState,
+            choosingAccount = access == PlayAccess.Checking,
+            onChooseAccount = { account.handleEvent(PlayAccountEvent.Choose) },
             pagingSourceConfig = pagingSourceConfig,
             onEvent = viewModel::handleEvent,
             packageStates = viewModel.packageStates,
@@ -89,6 +97,8 @@ fun InstalledListScreenScene(
 @Composable
 fun InstalledListScreen(
     screenState: InstalledListState,
+    choosingAccount: Boolean,
+    onChooseAccount: () -> Unit,
     pagingSourceConfig: WatchListPagingSource.Config,
     onEvent: (InstalledListEvent) -> Unit,
     packageStates: PackageStateProvider,
@@ -113,7 +123,7 @@ fun InstalledListScreen(
             )
         },
         floatingActionButton = {
-            if (screenState.selectionMode) {
+            if (screenState.selectionMode && !screenState.showPlayAccountPrompt) {
                 val enabled = screenState.importStatus is ImportStatus.NotStarted || screenState.importStatus is ImportStatus.Finished
                 ExtendedFloatingActionButton(
                     modifier = Modifier.padding(WindowInsets.navigationBars.asPaddingValues()),
@@ -137,7 +147,17 @@ fun InstalledListScreen(
         },
         contentWindowInsets = WindowInsets.statusBars
     ) { paddingValues ->
-        Box(modifier = Modifier.padding(paddingValues)) {
+        Column(modifier = Modifier.padding(paddingValues)) {
+            if (screenState.showPlayAccountPrompt) {
+                if (choosingAccount) {
+                    CircularProgressIndicator()
+                } else {
+                    PlayAccountPrompt(
+                        message = stringResource(if (screenState.selectionMode) R.string.play_account_import else R.string.play_account_refresh),
+                        onChoose = onChooseAccount
+                    )
+                }
+            }
             val scope = rememberCoroutineScope()
             val pagerFactory: InstalledListPagerFactory = remember(pagingSourceConfig, scope) {
                 InstalledListPagerFactory(pagingSourceConfig, scope, packageStates, listCacheScope)

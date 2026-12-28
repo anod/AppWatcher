@@ -3,7 +3,10 @@
     <string name="app_name">App Watcher</string>
     <string name="menu_add">Добавить</string>
     <string name="menu_refresh">Обновить</string>
-    <string name="failed_gain_access">Пожалуйста разрешите доступ. Разрешение требуется для того, чтобы связаться с Google Play Маркет.</string>
+    <string name="failed_gain_access">Нет доступа к Google Play. Проверьте аккаунт.</string>
+    <string name="play_account_required">Для доступа к Google Play нужен аккаунт Google.</string>
+    <string name="play_account_import">Чтобы импортировать установленные приложения, выберите аккаунт Google для Google Play.</string>
+    <string name="play_account_refresh">Чтобы проверить обновления в Google Play, выберите аккаунт Google.</string>
     <string name="sync_in_progress_retry">Идёт обновление. Попробуйте сменить аккаунт после его завершения.</string>
     <string name="search_action">Поиск</string>
     <string name="search_for_app">Найдите приложение и нажмите на него.\n

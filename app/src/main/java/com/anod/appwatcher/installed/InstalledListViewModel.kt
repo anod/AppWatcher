@@ -13,6 +13,7 @@ import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.CheckTokenError
 import com.anod.appwatcher.accounts.CheckTokenResult
+import com.anod.appwatcher.accounts.needsPlayAccount
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.utils.BaseFlowViewModel
@@ -37,6 +38,7 @@ import org.koin.core.component.inject
 data class InstalledListState(
     val sortId: Int,
     val selectionMode: Boolean = false,
+    val showPlayAccountPrompt: Boolean = false,
     val titleFilter: String = "",
     val importStatus: ImportStatus = ImportStatus.NotStarted,
     val selection: SelectionState = SelectionState(),
@@ -53,6 +55,7 @@ sealed interface InstalledListEvent {
     class SwitchImportMode(val selectionMode: Boolean) : InstalledListEvent
     class SetSelection(val all: Boolean) : InstalledListEvent
     class AuthTokenError(val error: CheckTokenError) : InstalledListEvent
+    data object AccountInitialized : InstalledListEvent
     object Import : InstalledListEvent
 }
 
@@ -75,9 +78,11 @@ class InstalledListViewModel(state: SavedStateHandle, showAction: Boolean, sortI
     }
 
     init {
+        val selectionMode = state["showAction"] ?: showAction
         viewState = InstalledListState(
             sortId = state.getInt("sort", sortId),
-            selectionMode = state["showAction"] ?: showAction,
+            selectionMode = selectionMode,
+            showPlayAccountPrompt = selectionMode && prefs.needsPlayAccount,
             enablePullToRefresh = prefs.enablePullToRefresh
         )
         viewModelScope.launch {
@@ -87,8 +92,10 @@ class InstalledListViewModel(state: SavedStateHandle, showAction: Boolean, sortI
                 }
             }
         }
-        viewModelScope.launch {
-            checkAuthToken()
+        if (!prefs.needsPlayAccount) {
+            viewModelScope.launch {
+                checkAuthToken()
+            }
         }
     }
 
@@ -109,11 +116,15 @@ class InstalledListViewModel(state: SavedStateHandle, showAction: Boolean, sortI
             }
 
             InstalledListEvent.Import -> import()
+            InstalledListEvent.AccountInitialized -> viewState = viewState.copy(
+                showPlayAccountPrompt = false,
+                refreshRequest = viewState.refreshRequest + 1
+            )
             is InstalledListEvent.AuthTokenError -> {
-                if (event.error is CheckTokenError.RequiresInteraction) {
-                    emitAction(ScreenCommonAction.StartActivity(event.error.intent))
-                } else {
-                    tokenErrorToast()
+                when (event.error) {
+                    CheckTokenError.NoAccount -> viewState = viewState.copy(showPlayAccountPrompt = true)
+                    is CheckTokenError.RequiresInteraction -> emitAction(ScreenCommonAction.StartActivity(event.error.intent))
+                    else -> tokenErrorToast()
                 }
             }
         }
@@ -185,13 +196,13 @@ class InstalledListViewModel(state: SavedStateHandle, showAction: Boolean, sortI
 
     private fun switchImportMode(selectionMode: Boolean, selectedPackage: String? = null) {
         viewState = if (selectionMode) {
-            if (selectedPackage != null) {
-                viewState.copy(selectionMode = true, selection = viewState.selection.selectKey(selectedPackage, true))
-            } else {
-                viewState.copy(selectionMode = true)
-            }
+            viewState.copy(
+                selectionMode = true,
+                showPlayAccountPrompt = prefs.needsPlayAccount,
+                selection = if (selectedPackage == null) viewState.selection else viewState.selection.selectKey(selectedPackage, true)
+            )
         } else {
-            viewState.copy(selectionMode = false, selection = viewState.selection.clear())
+            viewState.copy(selectionMode = false, showPlayAccountPrompt = false, selection = viewState.selection.clear())
         }
     }
 

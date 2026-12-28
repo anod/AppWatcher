@@ -162,10 +162,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             is MainViewEvent.DrawerItemClick -> emitAction(MainViewAction.NavigateTo(event.id))
             is MainViewEvent.SetAccount -> {
                 when (event.result) {
-                    AccountSelectionResult.Canceled -> if (viewState.account == null) {
-                        showAccountErrorToast("")
-                    }
-
+                    AccountSelectionResult.Canceled -> Unit
                     is AccountSelectionResult.Error -> showAccountErrorToast(event.result.errorMessage)
                     is AccountSelectionResult.Success -> {
                         onAccountSelect(

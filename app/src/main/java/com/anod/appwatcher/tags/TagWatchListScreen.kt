@@ -16,6 +16,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.PlayAccountEvent
+import com.anod.appwatcher.accounts.playAccountViewModel
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.compose.EditIcon
 import com.anod.appwatcher.compose.FilterMenuItem
@@ -49,6 +51,7 @@ fun TagWatchListScreenScene(tag: Tag, navigateBack: () -> Unit, navigateTo: (Nav
         key = "TagWatchList-${tag.hashCode()}",
     )
     val screenState by viewModel.viewStates.collectAsState(initial = viewModel.viewState)
+    val account = playAccountViewModel()
     val context = LocalContext.current
     val currentNavigateBack by rememberUpdatedState(navigateBack)
     val currentNavigateTo by rememberUpdatedState(navigateTo)
@@ -65,6 +68,7 @@ fun TagWatchListScreenScene(tag: Tag, navigateBack: () -> Unit, navigateTo: (Nav
             screenState = screenState,
             listPagerFactory = viewModel::listPagerFactory,
             onEvent = viewModel::handleEvent,
+            onChooseAccount = { account.handleEvent(PlayAccountEvent.Choose) },
         )
 
         if (screenState.showAppTagDialog) {
@@ -90,11 +94,17 @@ fun TagWatchListScreenScene(tag: Tag, navigateBack: () -> Unit, navigateTo: (Nav
 }
 
 @Composable
-fun TagWatchListScreen(screenState: WatchListSharedState, listPagerFactory: (filterId: Int, tag: Tag) -> WatchListPagerFactory, onEvent: (WatchListEvent) -> Unit,) {
+fun TagWatchListScreen(
+    screenState: WatchListSharedState,
+    listPagerFactory: (filterId: Int, tag: Tag) -> WatchListPagerFactory,
+    onEvent: (WatchListEvent) -> Unit,
+    onChooseAccount: () -> Unit
+) {
     WatchListScreen(
         screenState = screenState,
         listPagerFactory = listPagerFactory,
         onEvent = onEvent,
+        onChooseAccount = onChooseAccount,
         topBarContent = { subtitle, filterId ->
             TagWatchListTopBar(
                 screenState = screenState,

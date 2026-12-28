@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.AppWatcherActivity
+import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
@@ -19,6 +20,8 @@ import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.utils.PackageChangedReceiver
 import com.anod.appwatcher.utils.PackageStateCache
+import com.anod.appwatcher.utils.SyncProgress
+import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.notification.NotificationManager
 import java.util.concurrent.TimeUnit
@@ -69,6 +72,8 @@ class WatchListStateViewModelSettingsTest {
             modules(module {
                 single<Application> { context }
                 single<Context> { context }
+                single<CoroutineScope> { appScope }
+                single { AuthTokenBlocking(ApplicationContext(context), preferences) }
                 single { preferences }
                 single { database }
                 single { PackageChangedReceiver() }
@@ -153,6 +158,18 @@ class WatchListStateViewModelSettingsTest {
         assertEquals(SearchInput.GitHub("Owner/Repo"), key.input)
         assertFalse(Json.encodeToString(key).contains("private"))
         assertEquals("", list.viewState.titleFilter)
+    }
+
+    @Test
+    fun signedOutPlayRefreshRequestsAnAccountWithoutStartingSync() {
+        preferences.account = null
+        val list = openList()
+        assertNull(list.viewState.syncProgress)
+        list.handleEvent(WatchListEvent.Refresh)
+        awaitUntil("the Google Play account prompt") { list.viewState.syncProgress == SyncProgress.PlayAccountRequired }
+        assertEquals(0, list.viewState.refreshRequest)
+        list.handleEvent(WatchListEvent.UpdateSyncProgress(SyncProgress.Finished))
+        assertEquals(SyncProgress.Finished, list.viewState.syncProgress)
     }
 
     @Test

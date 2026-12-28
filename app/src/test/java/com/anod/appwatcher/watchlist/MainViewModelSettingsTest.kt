@@ -12,6 +12,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistration
@@ -173,7 +174,11 @@ class MainViewModelSettingsTest {
 
         send(MainViewEvent.ChooseAccount)
         awaitUntil("the requested account picker") { actions.any { it is MainViewAction.ChooseAccount } }
+        send(MainViewEvent.SetAccount(AccountSelectionResult.Canceled))
+        send(MainViewEvent.OnResume)
         assertEquals(1, actions.filterIsInstance<MainViewAction.ChooseAccount>().size)
+        assertTrue(toasts().isEmpty())
+        assertEquals(null, preferences.account)
     }
 
     @Test

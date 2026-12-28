@@ -24,6 +24,10 @@ import com.anod.appwatcher.accounts.CheckTokenResult
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
+import com.anod.appwatcher.accounts.PlayAccess
+import com.anod.appwatcher.accounts.PlayAccountAction
+import com.anod.appwatcher.accounts.PlayAccountEvent
+import com.anod.appwatcher.accounts.PlayAccountViewModel
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppsDatabase
@@ -236,6 +240,54 @@ class AccountSelectionViewModelTest {
             assertEquals(if (exact) "org.example" else input, search.viewState.searchQuery)
             assertEquals(exact, search.viewState.input is SearchInput.PlayStore.Package)
         }
+    }
+
+    @Test
+    fun signedOutPlayListsWaitForExplicitSelectionAndRegistration() = runBlocking {
+        preferences.account = null
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Required, model.viewState)
+        assertTrue(tokenProvider.requestedAccounts.isEmpty())
+
+        model.handleEvent(PlayAccountEvent.Choose)
+        val picker = withTimeout(5_000) { model.viewActions.first() } as PlayAccountAction.Choose
+        assertEquals(null, picker.account)
+        model.handleEvent(PlayAccountEvent.Selected(AccountSelectionResult.Canceled))
+        assertEquals(PlayAccess.Required, model.viewState)
+        assertEquals(null, preferences.account)
+
+        val result = AccountSelectionResult.Success(Account(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE))
+        model.handleEvent(PlayAccountEvent.Selected(result))
+        assertEquals(PlayAccess.Checking, model.viewState)
+        tokenProvider.releaseFirst.countDown()
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(firstAccount, preferences.account?.name)
+        assertEquals(1, dfeApi.checkInCalls)
+        assertEquals(1, dfeApi.uploadCalls)
+    }
+
+    @Test
+    fun temporaryPlayTokenFailureCanRetryWithoutChoosingAnAccount() = runBlocking {
+        tokenProvider.releaseFirst.countDown()
+        tokenProvider.tokenUnavailable = true
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Failed, model.awaitAccess())
+        tokenProvider.tokenUnavailable = false
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(listOf(firstAccount, firstAccount), tokenProvider.requestedAccounts)
+    }
+
+    private suspend fun PlayAccountViewModel.awaitAccess() = withTimeout(10_000) {
+        while (viewState == PlayAccess.Checking) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(10)
+        }
+        viewState
     }
 
     @Test
@@ -848,6 +900,7 @@ class AccountSelectionViewModelTest {
         val releaseFirst = CountDownLatch(1)
         val requestedAccounts = CopyOnWriteArrayList<String>()
         var requireInteraction = false
+        var tokenUnavailable = false
 
         @Volatile
         var inaccessibleAccount: String? = null
@@ -869,6 +922,7 @@ class AccountSelectionViewModelTest {
                 }
             }
             if (requireInteraction) throw AuthTokenStartIntent(Intent())
+            if (tokenUnavailable) return ""
             return "token-${account.name}"
         }
 
