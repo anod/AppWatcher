@@ -52,6 +52,7 @@ import com.anod.appwatcher.search.GitHubDialogState
 import com.anod.appwatcher.search.GitHubDialogViewModel
 import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.SearchInput
+import com.anod.appwatcher.search.SearchNotificationPermission
 import com.anod.appwatcher.search.SearchStatus
 import com.anod.appwatcher.search.SearchViewEvent
 import com.anod.appwatcher.search.SearchViewModel
@@ -453,7 +454,11 @@ class AccountSelectionViewModelTest {
 
     @Test
     fun playSearchRequestsSignInAndResumesTheQuery() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
         preferences.account = null
+        preferences.updatesFrequency = 3600
+        notifications.areNotificationsEnabled = false
         tokenProvider.releaseFirst.countDown()
         val search = SearchViewModel(SearchViewState())
         viewModelStore.put("search", search)
@@ -477,6 +482,38 @@ class AccountSelectionViewModelTest {
             }
         }
         assertEquals("example app", (search.viewState.searchStatus as SearchStatus.SearchList).query)
+        assertEquals(ScreenCommonAction.ShowDialog(SearchNotificationPermission), withTimeout(5_000) { search.viewActions.first() })
+        val workManager = WorkManager.getInstance(context)
+        assertTrue(workManager.getWorkInfosForUniqueWork(SyncScheduler.TAG).get().isEmpty())
+        notifications.areNotificationsEnabled = true
+        search.handleEvent(SearchViewEvent.NotificationPermissionResult(true))
+        awaitPeriodicSync(workManager)
+    }
+
+    @Test
+    fun playSearchPromptsOnLostAccessAndSkipsTheInaccessibleAccountOnRetry() = runBlocking {
+        tokenProvider.inaccessibleAccount = firstAccount
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        repeat(2) { attempt ->
+            val action = async { search.viewActions.first() }
+            search.handleEvent(SearchViewEvent.OnSearchEnter("example app"))
+            withTimeout(5_000) {
+                while (!action.isCompleted) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+            assertEquals(AccountSelectionDialogData(preferences.account!!.toAndroidAccount()), (action.await() as ScreenCommonAction.ShowDialog).data)
+            if (attempt == 0) search.handleEvent(SearchViewEvent.SetAccount(AccountSelectionResult.Canceled))
+            search.handleEvent(SearchViewEvent.OnResume)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertEquals(listOf(firstAccount), tokenProvider.requestedAccounts)
+        selectSearchAccount(search, secondAccount)
+        awaitSearchAccount(search, secondAccount, timeoutMillis = 10_000)
+        assertEquals("example app", (search.viewState.searchStatus as SearchStatus.SearchList).query)
+        assertEquals(listOf(firstAccount, secondAccount), tokenProvider.requestedAccounts)
     }
 
     @Test
@@ -649,6 +686,33 @@ class AccountSelectionViewModelTest {
         awaitSearchAccount(search, firstAccount, timeoutMillis = 5_000)
         assertEquals("example app", (search.viewState.searchStatus as SearchStatus.SearchList).query)
         assertEquals(listOf(firstAccount, firstAccount), tokenProvider.requestedAccounts)
+    }
+
+    @Test
+    fun cancelledSearchCannotRestoreItsQueryWhenTheTokenProviderReportsLostAccess() = runBlocking {
+        tokenProvider.inaccessibleAccount = firstAccount
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        val action = async(Dispatchers.Unconfined) { search.viewActions.first() }
+        try {
+            val mainLooper = Shadows.shadowOf(Looper.getMainLooper())
+            mainLooper.idle()
+            search.handleEvent(SearchViewEvent.OnSearchEnter("old query"))
+            // Leave the token failure queued on the main thread while another caller records the loss.
+            withTimeout(5_000) {
+                while (tokenProvider.requestedAccounts.isEmpty() || mainLooper.isIdle) delay(1)
+            }
+            assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
+            search.handleEvent(SearchViewEvent.SearchQueryChange("new query"))
+            mainLooper.idle()
+
+            selectSearchAccount(search, secondAccount)
+            awaitSearchAccount(search, secondAccount, timeoutMillis = 10_000)
+            assertTrue("Cancelled search must not open the chooser", !action.isCompleted)
+            assertEquals(SearchInput.Edit("new query"), search.viewState.input)
+        } finally {
+            action.cancel()
+        }
     }
 
     @Test

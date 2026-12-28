@@ -25,6 +25,7 @@ import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.CheckTokenError
 import com.anod.appwatcher.accounts.CheckTokenResult
 import com.anod.appwatcher.accounts.DeviceRegistrationException
+import com.anod.appwatcher.accounts.needsPlayAccount
 import com.anod.appwatcher.accounts.showAccountSelectionAction
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppsDatabase
@@ -36,6 +37,7 @@ import com.anod.appwatcher.github.isRepositoryInput
 import com.anod.appwatcher.github.parseRepositories
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import com.anod.appwatcher.utils.networkConnection
@@ -44,6 +46,7 @@ import finsky.api.DfeApi
 import finsky.api.toDocument
 import info.anodsplace.framework.content.InstalledApps
 import info.anodsplace.framework.content.ScreenCommonAction
+import info.anodsplace.framework.content.ShowDialogData
 import info.anodsplace.framework.content.showToastAction
 import info.anodsplace.framework.content.startActivityAction
 import info.anodsplace.playstore.AppDetailsFilter
@@ -75,6 +78,8 @@ sealed interface SearchStatus {
     data class SearchList(val query: String, val generation: Int) : SearchStatus
 }
 
+internal data object SearchNotificationPermission : ShowDialogData
+
 sealed interface SearchViewEvent {
     data object OpenGitHub : SearchViewEvent
     data object DismissGitHub : SearchViewEvent
@@ -85,6 +90,7 @@ sealed interface SearchViewEvent {
     class SearchPlayStore(val query: String) : SearchViewEvent
     class SearchGitHub(val query: String) : SearchViewEvent
     class SetAccount(val result: AccountSelectionResult) : SearchViewEvent
+    class NotificationPermissionResult(val enabled: Boolean) : SearchViewEvent
     class SelectApp(val app: App) : SearchViewEvent
 }
 
@@ -159,6 +165,11 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
             is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
             is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
             is SearchViewEvent.SearchPlayStore -> onSearchRequest(SearchInput.explicitPlay(event.query))
+            is SearchViewEvent.NotificationPermissionResult -> viewModelScope.launch {
+                SyncScheduler(context).onNotificationResult(prefs, event.enabled) {
+                    emitAction(showToastAction(resId = R.string.notifications_not_enabled))
+                }
+            }
             is SearchViewEvent.SetAccount -> {
                 if (!viewState.acceptsPlayAccount) return
                 if (event.result is AccountSelectionResult.Error) {
@@ -244,10 +255,14 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         }
     }
 
+    private fun requestPlayAccount(input: SearchInput.PlayStore) {
+        pendingPlayQuery = input
+        emitAction(showAccountSelectionAction(prefs.account?.toAndroidAccount()))
+    }
+
     private fun searchPlayStore(input: SearchInput.PlayStore) {
-        if (prefs.account == null || prefs.isDeviceRegistrationRequired) {
-            pendingPlayQuery = input
-            emitAction(showAccountSelectionAction(prefs.account?.toAndroidAccount()))
+        if (prefs.needsPlayAccount) {
+            requestPlayAccount(input)
             return
         }
         searchJob = viewModelScope.launch {
@@ -277,13 +292,12 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     private fun search(input: SearchInput.PlayStore): Flow<SearchStatus> = flow {
         val query = input.query
         val account = prefs.account?.toAndroidAccount()
-        if (account == null) {
-            emit(SearchStatus.Error(query = query))
-            return@flow
-        }
         val checkTokenResult = authToken.checkToken(account)
+        currentCoroutineContext().ensureActive()
         if (checkTokenResult is CheckTokenResult.Error) {
-            if (checkTokenResult.error is CheckTokenError.RequiresInteraction) {
+            if (checkTokenResult.error == CheckTokenError.NoAccount) {
+                requestPlayAccount(input)
+            } else if (checkTokenResult.error is CheckTokenError.RequiresInteraction) {
                 pendingPlayQuery = input
                 emitAction(startActivityAction(checkTokenResult.error.intent))
             } else if (!networkConnection.isNetworkAvailable) {
@@ -364,7 +378,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         if (accountInitializationJob?.isActive == true) {
             return
         }
-        val resumePlaySearch = pendingPlayQuery != null && !prefs.isDeviceRegistrationRequired
+        val resumePlaySearch = pendingPlayQuery != null && !prefs.needsPlayAccount
         val account = pendingAccountInitialization
             ?: if (resumePlaySearch || prefs.isDeviceRegistrationAuthorized) prefs.account?.toAndroidAccount() else null
         if (account != null) {
@@ -394,6 +408,9 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 pendingPlayQuery?.let { query ->
                     pendingPlayQuery = null
                     onSearchRequest(query)
+                }
+                SyncScheduler(context).afterPlaySignIn(prefs) {
+                    emitAction(ScreenCommonAction.ShowDialog(SearchNotificationPermission))
                 }
             } catch (e: AuthTokenStartIntent) {
                 currentCoroutineContext().ensureActive()

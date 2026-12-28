@@ -1,6 +1,5 @@
 package com.anod.appwatcher.search
 
-import android.accounts.Account
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -75,15 +74,20 @@ import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.AppIconLoader
+import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
 import com.anod.appwatcher.utils.PlainShowSnackbarData
 import com.anod.appwatcher.utils.date.UploadDateParserCache
+import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
+import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
 import finsky.api.Document
 import finsky.protos.AppDetails
 import finsky.protos.DocDetails
 import finsky.protos.DocV2
 import info.anodsplace.framework.content.InstalledApps
 import info.anodsplace.framework.content.ScreenCommonAction
+import info.anodsplace.framework.content.ShowDialogData
 import info.anodsplace.framework.content.onScreenCommonAction
+import info.anodsplace.permissions.AppPermissions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -101,6 +105,9 @@ fun SearchResultsScreenScene(
     val accountSelectionRequest = rememberLauncherForActivityResult(AccountSelectionRequest()) {
         viewModel.handleEvent(SearchViewEvent.SetAccount(it))
     }
+    val permission = rememberLauncherForActivityResult(AppPermissions.Request()) {
+        viewModel.handleEvent(SearchViewEvent.NotificationPermissionResult(it[POST_NOTIFICATIONS_PERMISSION] == true))
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.handleEvent(SearchViewEvent.OnResume)
     }
@@ -114,7 +121,16 @@ fun SearchResultsScreenScene(
             pagingDataFlow = viewModel::pagingData,
             onEvent = viewModel::handleEvent,
             viewActions = viewModel.viewActions,
-            onShowAccountDialog = { accountSelectionRequest.launch(it) },
+            onShowDialog = { dialog ->
+                when (dialog) {
+                    is AccountSelectionDialogData -> accountSelectionRequest.launch(dialog.currentAccount)
+                    SearchNotificationPermission -> if (isPostNotificationsPermissionRequired()) {
+                        permission.launch(postNotificationsPermissionRequestInput())
+                    } else {
+                        viewModel.handleEvent(SearchViewEvent.NotificationPermissionResult(prefs.areNotificationsEnabled))
+                    }
+                }
+            },
             navigateBack = navigateBack,
             navigateTo = navigateTo
         )
@@ -138,7 +154,7 @@ fun SearchResultsScreen(
     pagingDataFlow: (String) -> Flow<PagingData<ListItem>>,
     onEvent: (SearchViewEvent) -> Unit,
     viewActions: Flow<ScreenCommonAction>,
-    onShowAccountDialog: (account: Account?) -> Unit = { },
+    onShowDialog: (ShowDialogData) -> Unit,
     navigateBack: () -> Unit = {},
     navigateTo: (NavKey) -> Unit = {},
     appIconLoader: AppIconLoader = KoinJavaComponent.getKoin().get(),
@@ -250,7 +266,7 @@ fun SearchResultsScreen(
     }
 
     val scope = rememberCoroutineScope()
-    val currentOnShowAccountDialog by rememberUpdatedState(onShowAccountDialog)
+    val currentOnShowDialog by rememberUpdatedState(onShowDialog)
     val currentNavigateBack by rememberUpdatedState(navigateBack)
     val currentNavigateTo by rememberUpdatedState(navigateTo)
     LaunchedEffect(key1 = viewActions) {
@@ -272,11 +288,7 @@ fun SearchResultsScreen(
                         }
                     }
                 },
-                showDialog = { dialogData ->
-                    if (dialogData is AccountSelectionDialogData) {
-                        currentOnShowAccountDialog(dialogData.currentAccount)
-                    }
-                }
+                showDialog = currentOnShowDialog
             )
         }
     }
@@ -407,6 +419,7 @@ private fun LoadingStatePreview() {
     AppTheme {
         SearchResultsScreen(
             screenState = SearchViewState(searchStatus = SearchStatus.Loading),
+            onShowDialog = { },
             pagingDataFlow = { flowOf() },
             onEvent = { },
             viewActions = flowOf(),
@@ -425,6 +438,7 @@ private fun EmptyStatePreview() {
     AppTheme {
         SearchResultsScreen(
             screenState = SearchViewState(),
+            onShowDialog = { },
             pagingDataFlow = { flowOf() },
             onEvent = { },
             viewActions = flowOf(),
@@ -443,6 +457,7 @@ private fun RetryStatePreview() {
     AppTheme {
         SearchResultsScreen(
             screenState = SearchViewState(searchStatus = SearchStatus.Error("")),
+            onShowDialog = { },
             pagingDataFlow = { flowOf() },
             onEvent = { },
             viewActions = flowOf(),
@@ -485,6 +500,7 @@ private fun SearchSingleResultPreview() {
                     )
                 )
             ),
+            onShowDialog = { },
             pagingDataFlow = { flowOf() },
             onEvent = { },
             viewActions = flowOf(),

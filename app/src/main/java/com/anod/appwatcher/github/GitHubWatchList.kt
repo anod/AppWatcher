@@ -164,11 +164,6 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         }
         val unseen = newReleases(app, releases, baseline)
         if (unseen.isEmpty()) {
-            if (baseline < 0 && latest == null && app.versionName.isNotEmpty()) {
-                // Reserve the missing tag's sequence number and keep an anchor for the next feed.
-                val history = releases.take(app.versionNumber)
-                saveChanges(app, history, app.versionNumber - 1 - history.size, noNewDetails = false)
-            }
             if (lastUpdatesViewed && app.status == App.STATUS_UPDATED) {
                 database.apps().clearUpdateStatus(app.rowId)
             }
@@ -208,11 +203,11 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         if (app.versionName.isEmpty()) return releases
         val known = database.changelog().versionNames(app.appId).toSet()
         if (baseline > 0) return releases.take(baseline).filterNot { it.tag in known }
-        // Without the saved tag, <updated> alone could just be an edit to an older release.
-        val candidates = releases.takeWhile { it.tag !in known }
+        // An edit can move an old tag ahead of a new release, so check each unknown tag.
+        val candidates = releases.filterNot { it.tag in known }
         val overlapsHistory = candidates.size < releases.size
         val saved = app.versionName.numericVersion()
-        return candidates.takeWhile { release ->
+        val (unseen, anchors) = candidates.partition { release ->
             val version = release.tag.numericVersion()
             if (saved != null && version != null) {
                 version.isNewerThan(saved)
@@ -220,6 +215,12 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
                 overlapsHistory && release.updated.toEpochMilli() > app.uploadTime
             }
         }
+        // An edit can move any rejected tag above the next baseline, even one below it today.
+        if (anchors.isNotEmpty()) {
+            val oldest = database.changelog().oldestVersionCode(app.appId) ?: app.versionNumber
+            saveChanges(app, anchors, oldest - 1 - anchors.size, noNewDetails = false)
+        }
+        return unseen
     }
 
     private fun String.numericVersion(): List<Int>? {

@@ -3,6 +3,7 @@ package com.anod.appwatcher.watchlist
 import android.accounts.Account
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.os.Looper
@@ -11,6 +12,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.AppWatcherActivity
+import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountAuthTokenProvider
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
@@ -24,6 +26,7 @@ import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.search.SearchInput
+import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.utils.PackageChangedReceiver
 import com.anod.appwatcher.utils.PackageStateCache
 import com.anod.appwatcher.utils.SyncProgress
@@ -189,6 +192,19 @@ class WatchListStateViewModelSettingsTest {
         assertEquals(0, list.viewState.refreshRequest)
         list.handleEvent(WatchListEvent.UpdateSyncProgress(SyncProgress.Finished))
         assertEquals(SyncProgress.Finished, list.viewState.syncProgress)
+    }
+
+    @Test
+    fun mixedRefreshShowsBothTheGitHubFailureAndPlayAccountPrompt() = runBlocking {
+        val list = openList()
+        val toast = appScope.async { list.viewActions.first() }
+        context.sendBroadcast(Intent(UpdateCheck.SYNC_STOP).apply {
+            `package` = context.packageName
+            putExtra(UpdateCheck.EXTRA_GITHUB_FAILED, true)
+            putExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, true)
+        })
+        awaitUntil("both refresh failures") { toast.isCompleted && list.viewState.syncProgress == SyncProgress.PlayAccountRequired }
+        assertEquals(R.string.github_refresh_failed, (toast.await() as ScreenCommonAction.ShowToast).resId)
     }
 
     @Test

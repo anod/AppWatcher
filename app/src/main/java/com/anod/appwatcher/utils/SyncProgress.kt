@@ -28,15 +28,18 @@ fun syncProgressFlow(application: Application): Flow<SyncProgress> = callbackFlo
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 UpdateCheck.SYNC_PROGRESS -> trySendBlocking(SyncProgress.Refreshing)
-                UpdateCheck.SYNC_STOP -> trySendBlocking(
-                    when {
-                        intent.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false) -> SyncProgress.GitHubFailed
+                UpdateCheck.SYNC_STOP -> {
+                    val gitHubFailed = intent.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false)
+                    if (gitHubFailed) trySendBlocking(SyncProgress.GitHubFailed)
+                    val progress = when {
                         intent.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false) -> SyncProgress.PlayAccountRequired
                         intent.getBooleanExtra(UpdateCheck.EXTRA_PLAY_TOKEN_FAILED, false) -> SyncProgress.PlayTokenFailed
+                        gitHubFailed -> return
                         intent.getIntExtra(UpdateCheck.EXTRA_UPDATES_COUNT, -1) == 0 -> SyncProgress.NoUpdates
                         else -> SyncProgress.Finished
                     }
-                )
+                    trySendBlocking(progress)
+                }
             }
         }
     }

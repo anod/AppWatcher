@@ -363,16 +363,97 @@ class GitHubReleaseTest {
         releases = listOf(stable.copy(tag = "v1.9.0"))
         harness.gitHub.add(repo)
         db.changelog().deleteForApp(repo.id)
-        releases = listOf(
-            stable.copy(tag = "v1.10.1"),
-            stable.copy(tag = "v1.10"),
-            stable.copy(tag = "v1.9", updated = stable.updated.plusSeconds(30))
-        )
+        val newer = listOf(stable.copy(tag = "v1.10.1"), stable.copy(tag = "v1.10"))
+        val older = stable.copy(tag = "v1.9", updated = stable.updated.plusSeconds(30))
+        releases = newer + older
         assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
         assertEquals("v1.10.1", db.apps().loadApp(repo.id)?.versionName)
-        assertEquals(listOf("v1.10.1", "v1.10"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertEquals(listOf("v1.10.1", "v1.10", "v1.9"), db.changelog().ofApp(repo.id).map { it.versionName })
         assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(older.copy(updated = stable.updated.plusSeconds(40))) + newer
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("v1.10.1", db.apps().loadApp(repo.id)?.versionName)
         assertEquals(1, harness.notifications.posted.size)
+    }
+
+    @Test
+    fun rolloverRecognizesANewerNumericTagBehindUnverifiedAndOlderTags() = runBlocking {
+        releases = listOf(stable.copy(tag = "v2"))
+        harness.gitHub.add(repo)
+        val newer = stable.copy(tag = "v10", updated = stable.updated.plusSeconds(10))
+        releases = listOf(stable.copy(tag = "nightly"), stable.copy(updated = stable.updated.plusSeconds(20)), newer)
+
+        assertEquals(1, harness.updateCheck.perform(manual))
+        assertEquals("v10", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        releases = listOf(newer)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("v10", db.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
+    fun editedRolloverAnchorDoesNotHideANewReleaseBelowIt() = runBlocking {
+        releases = listOf(stable.copy(tag = "spring"))
+        harness.gitHub.add(repo)
+        val summer = stable.copy(tag = "summer", updated = stable.updated.plusSeconds(10))
+        releases = listOf(summer)
+        assertEquals(0, harness.updateCheck.perform(manual))
+
+        val fall = stable.copy(tag = "fall", updated = stable.updated.plusSeconds(20))
+        val winter = stable.copy(tag = "winter-old", updated = stable.updated.minusSeconds(10))
+        releases = listOf(summer.copy(updated = stable.updated.plusSeconds(30)), fall, winter)
+        assertEquals(1, harness.updateCheck.perform(manual))
+        assertEquals("fall", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(listOf("fall", "spring", "summer", "winter-old"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(winter.copy(updated = stable.updated.plusSeconds(40)), fall)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("fall", db.apps().loadApp(repo.id)?.versionName)
+    }
+
+    @Test
+    fun editingAnOlderTagSeenDuringPartialRolloverDoesNotAnnounceIt() = runBlocking {
+        val spring = stable.copy(tag = "spring")
+        val winter = stable.copy(tag = "winter", updated = stable.updated.minusSeconds(10))
+        val autumn = stable.copy(tag = "autumn", updated = stable.updated.minusSeconds(20))
+        releases = listOf(spring, winter)
+        harness.gitHub.add(repo)
+
+        releases = listOf(winter, autumn)
+        assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(autumn.copy(updated = stable.updated.plusSeconds(10)), winter)
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertTrue(harness.notifications.posted.isEmpty())
+        assertEquals("spring", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(listOf("spring", "winter", "autumn"), db.changelog().ofApp(repo.id).map { it.versionName })
+    }
+
+    @Test
+    fun nonNumericFeedRolloverPreservesHistoryAndRecognizesTheNextReleaseOnce() = runBlocking {
+        val original = stable.copy(tag = "spring")
+        releases = listOf(original)
+        harness.gitHub.add(repo)
+        val watched = db.apps().loadApp(repo.id)
+        val previous = db.changelog().ofApp(repo.id).single()
+
+        releases = listOf(stable.copy(tag = "summer", updated = stable.updated.plusSeconds(10)))
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertTrue(harness.notifications.posted.isEmpty())
+        assertEquals(watched, db.apps().loadApp(repo.id))
+        assertEquals(previous, db.changelog().latest(repo.id))
+
+        releases = listOf(stable.copy(tag = "fall", notes = "New", updated = stable.updated.plusSeconds(20))) + releases
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals("fall", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(1, harness.notifications.posted.size)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(3, db.changelog().ofApp(repo.id).size)
     }
 
     @Test
