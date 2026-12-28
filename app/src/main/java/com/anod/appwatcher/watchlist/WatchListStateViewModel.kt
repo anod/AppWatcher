@@ -19,6 +19,7 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.CheckTokenResult
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
@@ -26,6 +27,7 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.navigation.SceneNavKey
+import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.PackageChangedReceiver
@@ -48,6 +50,7 @@ import info.anodsplace.graphics.toIcon
 import kotlin.reflect.KClass
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toPersistentList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
@@ -303,20 +306,20 @@ class WatchListStateViewModel(
             is WatchListEvent.SearchSubmit -> {
                 val query = viewState.titleFilter
                 viewState = viewState.copy(showSearch = false, titleFilter = "")
-                emitAction(
-                    ScreenCommonAction.NavigateTo(
-                        SceneNavKey.Search(keyword = query, focus = true, initiateSearch = true)
-                    ))
+                viewModelScope.launch {
+                    val input = withContext(Dispatchers.Default) { SearchInput.forNavigation(SearchInput.parse(query)) }
+                    emitAction(ScreenCommonAction.NavigateTo(SceneNavKey.Search(input)))
+                }
             }
 
             is WatchListEvent.UpdateSyncProgress -> {
                 viewState = viewState.copy(syncProgress = event.syncProgress)
-                if (event.syncProgress.isRefreshing) {
-                    emitAction(showToastAction(resId = R.string.refresh_scheduled))
-                } else {
-                    if (event.syncProgress.updatesCount == 0) {
-                        emitAction(showToastAction(resId = R.string.no_updates_found))
-                    }
+                when (event.syncProgress) {
+                    SyncProgress.Refreshing -> emitAction(showToastAction(resId = R.string.refresh_scheduled))
+                    SyncProgress.NoUpdates -> emitAction(showToastAction(resId = R.string.no_updates_found))
+                    SyncProgress.GitHubFailed -> emitAction(showToastAction(resId = R.string.github_refresh_failed))
+                    SyncProgress.PlayAccountRequired -> emitAction(showToastAction(resId = R.string.failed_gain_access))
+                    SyncProgress.Finished -> Unit
                 }
             }
             WatchListEvent.PlayStoreMyApps -> emitAction(startActivityAction(
@@ -332,7 +335,7 @@ class WatchListStateViewModel(
                 when (event.idx) {
                     1 -> emitAction(
                         ScreenCommonAction.NavigateTo(
-                            SceneNavKey.Search(focus = true,)
+                            SceneNavKey.Search(SearchInput.Edit(""))
                         ))
 
                     2 -> emitAction(ScreenCommonAction.NavigateTo(SceneNavKey.Installed(importMode = true)))
@@ -390,6 +393,8 @@ class WatchListStateViewModel(
             appScope.launch {
                 try {
                     requestRefresh()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     if (networkConnection.isNetworkAvailable) {
                         emitAction(showToastAction(
@@ -410,15 +415,14 @@ class WatchListStateViewModel(
 
     private suspend fun requestRefresh() {
         AppLog.d("Refresh requested")
-        val account = prefs.account ?: throw IllegalStateException("account is null")
-        if (authToken.checkToken(account.toAndroidAccount()) is Error) {
-            throw IllegalStateException("auth token is invalid")
+        if (!db.apps().hasGitHubApps() && authToken.checkToken(prefs.account?.toAndroidAccount()) is CheckTokenResult.Error) {
+            throw IllegalStateException("Play Store authorization required")
         }
 
         packageStates.clear()
         invalidatePagingSources()
         viewState = viewState.copy(
-            syncProgress = SyncProgress(true, 0),
+            syncProgress = SyncProgress.Refreshing,
             refreshRequest = viewState.refreshRequest + 1
         )
         SyncScheduler(application).execute().first()

@@ -3,8 +3,9 @@ package com.anod.appwatcher.details
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.text.Spannable
+import android.text.SpannedString
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
@@ -38,6 +39,8 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.RssFeed
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DividerDefaults
@@ -68,6 +71,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,10 +118,13 @@ import com.anod.appwatcher.compose.WatchedIcon
 import com.anod.appwatcher.compose.rememberViewModeStoreOwner
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppChange
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.Price
 import com.anod.appwatcher.tags.TagSelectionDialog
 import com.anod.appwatcher.tags.TagSnackbar
-import com.anod.appwatcher.utils.StoreIntent
+import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
+import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
+import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
 import info.anodsplace.applog.AppLog
 import info.anodsplace.compose.placeholder
 import info.anodsplace.compose.toAnnotatedString
@@ -125,6 +132,7 @@ import info.anodsplace.framework.content.InstalledApps
 import info.anodsplace.framework.content.showToast
 import info.anodsplace.framework.content.startActivity
 import info.anodsplace.framework.text.Html
+import info.anodsplace.permissions.AppPermissions
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.flow.Flow
@@ -197,7 +205,7 @@ fun DetailsDialog(app: App, onDismissRequest: () -> Unit) {
     }
 }
 
-private fun createAppChooser(appInfo: App, recentChange: AppChange, context: Context): Intent {
+private fun createAppChooser(appInfo: App, recentChange: AppChange, url: String, context: Context): Intent {
     val builder = ShareCompat.IntentBuilder(context)
 
     val changes =
@@ -205,7 +213,7 @@ private fun createAppChooser(appInfo: App, recentChange: AppChange, context: Con
     val text = context.getString(
         R.string.share_text,
         changes,
-        String.format(StoreIntent.URL_WEB_PLAY_STORE, appInfo.packageName)
+        url
     )
 
     builder.setSubject(
@@ -353,8 +361,13 @@ private fun DetailsScreenContent(
 
             if (collapsedFraction < 0.7f) {
                 SmallFloatingActionButton(
-                    onClick = { onEvent(DetailsEvent.PlayStore) },
-                    content = { PlayStoreAppIcon() },
+                    onClick = { onEvent(DetailsEvent.OpenSource) },
+                    content = {
+                        when (screenState.source) {
+                            AppSource.GitHub -> Icon(Icons.Default.OpenInNew, contentDescription = stringResource(R.string.github_open_release))
+                            AppSource.PlayStore -> PlayStoreAppIcon()
+                        }
+                    },
                     modifier = Modifier
                         .alpha(1.0f - collapsedFraction)
                         .padding(horizontalCutoutInset)
@@ -367,11 +380,21 @@ private fun DetailsScreenContent(
 
     val context = LocalContext.current
     var showTagList: App? by remember { mutableStateOf(null) }
-    LaunchedEffect(onDismissRequest) {
+    val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
+    val currentOnEvent by rememberUpdatedState(onEvent)
+    val permission = rememberLauncherForActivityResult(AppPermissions.Request()) {
+        onEvent(DetailsEvent.NotificationPermission(it[POST_NOTIFICATIONS_PERMISSION] == true))
+    }
+    LaunchedEffect(viewActions) {
         viewActions.collect { action ->
             when (action) {
                 DetailsAction.Dismiss -> {
-                    onDismissRequest()
+                    currentOnDismissRequest()
+                }
+                DetailsAction.RequestNotifications -> if (isPostNotificationsPermissionRequired()) {
+                    permission.launch(postNotificationsPermissionRequestInput())
+                } else {
+                    currentOnEvent(DetailsEvent.NotificationPermission(false))
                 }
 
                 is DetailsAction.Share -> {
@@ -380,6 +403,7 @@ private fun DetailsScreenContent(
                             intent = createAppChooser(
                                 action.app,
                                 action.recentChange,
+                                action.url,
                                 context
                             )
                         )
@@ -428,7 +452,10 @@ fun VersionDetails(screenState: DetailsState) {
             ) {
                 val appPrice = screenState.app.price
                 Text(
-                    text = if (appPrice.isFree) stringResource(id = R.string.free) else appPrice.text,
+                    text = when (screenState.source) {
+                        AppSource.GitHub -> LocalContext.current.gitHubVersion(screenState.app.versionName)
+                        AppSource.PlayStore -> if (appPrice.isFree) stringResource(R.string.free) else appPrice.text
+                    },
                     modifier = Modifier
                         .defaultMinSize(minWidth = 40.dp)
                         .padding(end = 4.dp),
@@ -660,8 +687,10 @@ private fun ChangelogItem(change: AppChange, onEvent: (DetailsEvent) -> Unit) {
             val text = if (change.details.isEmpty()) {
                 AnnotatedString(stringResource(id = R.string.no_recent_changes))
             } else {
-                val parsed = Html.parse(change.details)
-                (parsed.trim() as Spannable).toAnnotatedString(linkColor = MaterialTheme.colorScheme.primary)
+                val linkColor = MaterialTheme.colorScheme.primary
+                remember(change.details, linkColor) {
+                    SpannedString.valueOf(Html.parse(change.details).trim()).toAnnotatedString(linkColor)
+                }
             }
 
             ClickableText(
@@ -689,15 +718,16 @@ private fun ChangelogItem(change: AppChange, onEvent: (DetailsEvent) -> Unit) {
 
 @Composable
 private fun ChangelogItemHeader(change: AppChange) {
+    val isGitHub = AppSource.fromId(change.appId) == AppSource.GitHub
     Row(modifier = Modifier.fillMaxWidth()) {
-        StoreVersionSignIcon(
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .size(16.dp)
-                .padding(end = 4.dp)
-        )
+        val iconModifier = Modifier.size(16.dp).padding(end = 4.dp)
+        if (isGitHub) {
+            Icon(Icons.Default.RssFeed, contentDescription = null, modifier = iconModifier, tint = MaterialTheme.colorScheme.primary)
+        } else {
+            StoreVersionSignIcon(tint = MaterialTheme.colorScheme.primary, modifier = iconModifier)
+        }
         Text(
-            text = "${change.versionName} (${change.versionCode})",
+            text = if (isGitHub) change.versionName else "${change.versionName} (${change.versionCode})",
             modifier = Modifier.weight(1f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -941,18 +971,13 @@ private fun DetailsTopAppBar(
         actions = {
             IconButton(
                 onClick = {
-                    if (screenState.fetchedRemoteDocument) {
+                    if (screenState.canWatch) {
                         onEvent(DetailsEvent.WatchAppToggle)
                     } else {
-                        if (screenState.isWatched) {
-                            showDeleteNotice = true
-                        } else {
-                            // Should show error
-                            onEvent(DetailsEvent.WatchAppToggle)
-                        }
+                        showDeleteNotice = true
                     }
                 },
-                enabled = screenState.isWatched || screenState.fetchedRemoteDocument
+                enabled = screenState.isWatched || screenState.canWatch
             ) {
                 WatchedIcon(unwatch = screenState.isWatched)
             }

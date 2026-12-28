@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -52,6 +53,7 @@ fun WatchListTopBar(
             showSearch = showSearch,
             initialSearchFocus = true,
         ),
+        searchFocusRequester = remember { FocusRequester() },
         containerColor = containerColor,
         contentColor = contentColor,
         onEvent = { event ->

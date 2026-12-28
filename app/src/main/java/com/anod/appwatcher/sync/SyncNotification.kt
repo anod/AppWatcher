@@ -12,6 +12,7 @@ import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.NotificationActivity
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.color.DynamicColors
 import info.anodsplace.context.ApplicationContext
@@ -154,16 +155,17 @@ class SyncNotification(private val context: ApplicationContext, private val noti
         builder.setContentText(Html.parse(changes))
         builder.setStyle(NotificationCompat.BigTextStyle().bigText(Html.parse(changes)))
 
-        val playIntent = NotificationActivity.intent(
-            Uri.parse("com.anod.appwatcher://play/" + update.packageName),
-            NotificationActivity.ACTION_PLAY_STORE,
-            context.actual).also {
-            it.putExtra(NotificationActivity.EXTRA_PACKAGE, update.packageName)
+        if (update.source == AppSource.PlayStore) {
+            val playIntent = NotificationActivity.intent(
+                Uri.parse("com.anod.appwatcher://play/" + update.packageName),
+                NotificationActivity.ACTION_PLAY_STORE,
+                context.actual).also {
+                it.putExtra(NotificationActivity.EXTRA_PACKAGE, update.packageName)
+            }
+            builder.addAction(R.drawable.ic_play_arrow_white_24dp, context.getString(R.string.store),
+                PendingIntent.getActivity(context.actual, 0, playIntent, PendingIntent.FLAG_IMMUTABLE)
+            )
         }
-
-        builder.addAction(R.drawable.ic_play_arrow_white_24dp, context.getString(R.string.store),
-            PendingIntent.getActivity(context.actual, 0, playIntent, PendingIntent.FLAG_IMMUTABLE)
-        )
 
         if (update.canUpdateOnDevice) {
             val updateIntent = NotificationActivity.intent(

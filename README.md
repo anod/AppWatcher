@@ -12,6 +12,7 @@ App Watcher checks daily the list for updates in Play Store and will notify you 
 ## Features
 
 - Add an app from Play Market to watch list (Use Share)
+- Track public GitHub releases alongside Play Store apps
 - Manual and automatic updates
 - Quick shortcut to see what's new/changelog in app
 - Share application
@@ -21,6 +22,36 @@ App Watcher checks daily the list for updates in Play Store and will notify you 
 - Import from PLay Store watchlist
 
 [Google Play Store][1]
+
+## GitHub releases
+
+Open **Add** and submit an app name, package ID, Play Store link, `owner/repo`, GitHub
+repository or release URL, `releases.atom` URL, or Obtainium link or JSON. The search field
+recognizes the source. You can also choose **Play Store** or **GitHub** directly. For
+ambiguous names like `AC/DC`, press Enter for GitHub or **Play Store** for a keyword search. GitHub
+does not require a Google account. Open the search result to see releases and tap the eye
+to watch the repository. Searching alone never changes your watchlist.
+
+Watching or rewatching saves the current releases without notifying you. Manual refresh and
+scheduled checks then follow new tags in GitHub's
+release feed, including prereleases. Open a watchlist entry for release notes and a link to
+GitHub. Tracking is by repository, not installed package; App Watcher does not install APKs.
+Refresh and bulk import check up to four feeds at a time. App Watcher uses GitHub's HTTP
+cache validators to avoid downloading unchanged feeds again while cached.
+
+Share a GitHub or Obtainium link or an Obtainium JSON export directly to App Watcher.
+You can also pick an export (`apps` array or legacy list) under **Add > GitHub > Import from Obtainium**
+or paste multiple repositories, one per line. Already watched repositories are marked. Only GitHub
+repository URLs are imported. Non-GitHub sources, credentials, APK choices, and version
+filters are not imported.
+
+**Settings > List backup** exports and restores the combined Play Store and GitHub
+watchlist, including tags and the last tracked release. Restoring a nonempty App Watcher
+backup replaces the list. Release notes are not in the backup. Restore keeps matching local
+history through the saved tag, and the next refresh rebuilds missing notes from the feed
+when available. When rebuilding history or when the saved tag has left the feed, App Watcher
+compares simple numeric tags such as `v1.9` and `v1.10` to avoid announcing an edited older
+release. Obtainium imports only add the repositories you select.
 
 ## Build
 

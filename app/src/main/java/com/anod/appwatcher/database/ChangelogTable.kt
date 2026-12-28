@@ -8,6 +8,7 @@ import androidx.room.Query
 import com.anod.appwatcher.database.entities.AppChange
 import info.anodsplace.ktx.chunked
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 /**
@@ -20,6 +21,27 @@ interface ChangelogTable {
 
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC")
     suspend fun ofApp(appId: String): List<AppChange>
+
+    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC")
+    fun observeForApp(appId: String): Flow<List<AppChange>>
+
+    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId ORDER BY ${Columns.VERSION_CODE} DESC LIMIT 1")
+    suspend fun latest(appId: String): AppChange?
+
+    @Query("SELECT ${Columns.VERSION_NAME} FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
+    suspend fun versionNames(appId: String): List<String>
+
+    @Query("DELETE FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
+    suspend fun deleteForApp(appId: String)
+
+    // GitHub sequence numbers are local. Keep earlier history only if the saved tag matches at that position.
+    @Query(
+        "DELETE FROM $TABLE WHERE ${Columns.APP_ID} = :appId AND (" +
+            "${Columns.VERSION_CODE} > :versionCode OR NOT EXISTS (" +
+            "SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} = :appId AND " +
+            "${Columns.VERSION_CODE} = :versionCode AND ${Columns.VERSION_NAME} = :versionName))"
+    )
+    suspend fun reconcileGitHubHistory(appId: String, versionCode: Int, versionName: String)
 
     @Query("SELECT * FROM $TABLE ORDER BY ${Columns.BASE_ID} DESC")
     fun all(): Cursor

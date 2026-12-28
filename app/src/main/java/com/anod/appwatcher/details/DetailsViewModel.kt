@@ -3,6 +3,7 @@ package com.anod.appwatcher.details
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.database.SQLException
 import android.graphics.drawable.BitmapDrawable
 import android.text.format.Formatter
 import androidx.annotation.StringRes
@@ -26,14 +27,20 @@ import com.anod.appwatcher.database.AppTagsTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppChange
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.database.entities.fillBlankMetadata
+import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.database.entities.webUrl
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.SelectedTheme
+import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.tags.TagSnackbarAppInfo
 import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.PackageChangedReceiver
+import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.androidVersions
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import com.anod.appwatcher.utils.forPlayStore
@@ -51,10 +58,13 @@ import info.anodsplace.framework.content.forAppInfo
 import info.anodsplace.framework.content.forUninstall
 import info.anodsplace.framework.text.Html
 import info.anodsplace.graphics.chooseDark
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -109,8 +119,21 @@ data class DetailsState(
     val isWatched: Boolean
         get() = app != null && app.status != App.STATUS_DELETED && app.rowId > 0
 
-    val fetchedRemoteDocument: Boolean
-        get() = document != null
+    internal val source: AppSource get() = AppSource.fromId(appId)
+
+    val canWatch: Boolean
+        get() = when (source) {
+            AppSource.PlayStore -> document != null
+            AppSource.GitHub -> true
+        }
+}
+
+private sealed interface DetailsSource {
+    data object PlayStore : DetailsSource
+    sealed class GitHub(val app: App) : DetailsSource {
+        class Watch(app: App) : GitHub(app)
+        class Preview(app: App) : GitHub(app)
+    }
 }
 
 @Immutable
@@ -122,7 +145,8 @@ sealed interface DetailsAction {
     class StartActivity(override val intent: Intent) : DetailsAction, StartActivityAction
     class ShowTagSnackbar(val appInfo: TagSnackbarAppInfo) : DetailsAction
     object Dismiss : DetailsAction
-    class Share(val app: App, val recentChange: AppChange) : DetailsAction
+    data object RequestNotifications : DetailsAction
+    class Share(val app: App, val recentChange: AppChange, val url: String) : DetailsAction
     class ShowToast(@param:StringRes override val resId: Int) :
         ShowToastActionDefaults(resId),
         DetailsAction
@@ -136,6 +160,7 @@ sealed interface DetailsEvent {
     class UpdateTag(val tagId: Int, val checked: Boolean) : DetailsEvent
     class OpenUrl(val url: String) : DetailsEvent
     object WatchAppToggle : DetailsEvent
+    class NotificationPermission(val granted: Boolean) : DetailsEvent
     object LoadChangelog : DetailsEvent
     object ReloadChangelog : DetailsEvent
     object OnBackPressed : DetailsEvent
@@ -143,7 +168,7 @@ sealed interface DetailsEvent {
     object Open : DetailsEvent
     object Uninstall : DetailsEvent
     object App : DetailsEvent
-    object PlayStore : DetailsEvent
+    data object OpenSource : DetailsEvent
     object Translate : DetailsEvent
 }
 
@@ -159,6 +184,12 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
 
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
+    private val gitHubWatchList: GitHubWatchList by inject()
+    private val source = when (app.source) {
+        AppSource.PlayStore -> DetailsSource.PlayStore
+        AppSource.GitHub -> if (app.rowId == -1) DetailsSource.GitHub.Preview(app) else DetailsSource.GitHub.Watch(app)
+    }
+    private var changelogJob: Job? = null
     private val authToken: AuthTokenBlocking by inject()
     private val uploadDateParserCache: UploadDateParserCache by inject()
     private val iconLoader: AppIconLoader by inject()
@@ -168,15 +199,22 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
     val installedApps: InstalledApps = InstalledApps.PackageManager(packageManager)
 
     init {
-        val packageInfo = installedApps.packageInfo(app.packageName)
+        val packageInfo = when (app.source) {
+            AppSource.PlayStore -> installedApps.packageInfo(app.packageName)
+            AppSource.GitHub -> PackageState.NotInstalled.packageInfo
+        }
         viewState = DetailsState(
             appId = app.appId,
             rowId = app.rowId,
-            detailsUrl = if (app.detailsUrl.isNullOrEmpty()) App.createDetailsUrl(app.packageName) else app.detailsUrl,
+            detailsUrl = when (app.source) {
+                AppSource.PlayStore -> if (app.detailsUrl.isNullOrEmpty()) App.createDetailsUrl(app.packageName) else app.detailsUrl
+                AppSource.GitHub -> app.detailsUrl.orEmpty()
+            },
             app = app,
             appIconState = if (app.iconUrl.isEmpty()) AppIconState.Default else AppIconState.Initial,
             title = app.title,
-            isLocalApp = app.rowId == -1,
+            isLocalApp = source == DetailsSource.PlayStore && app.rowId == -1,
+            remoteCallFinished = app.source == AppSource.GitHub,
             packageInfo = packageInfo,
             isPackageEnabled = !packageInfo.isInstalled || packageManager.isPackageEnabled(app.packageName),
             isSystemInDarkTheme = isSystemInDarkTheme,
@@ -192,12 +230,14 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                 viewState = viewState.copy(theme = theme)
             }
         }
-        viewModelScope.launch {
-            packageChangedReceiver.observer
-                .filter { it.startsWith("${app.packageName}:") }
-                .collect {
-                    refreshPackageState(app.packageName)
-                }
+        if (source == DetailsSource.PlayStore) {
+            viewModelScope.launch {
+                packageChangedReceiver.observer
+                    .filter { it.startsWith("${app.packageName}:") }
+                    .collect {
+                        refreshPackageState(app.packageName)
+                    }
+            }
         }
     }
 
@@ -213,6 +253,19 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
     fun observeApp() {
         viewModelScope.launch {
             database.apps().observeApp(viewState.appId).collect { app ->
+                if (source is DetailsSource.GitHub.Preview) {
+                    // A search can be newer than the last sync. Only take watch state from Room.
+                    val preview = when {
+                        app == null || app.status == App.STATUS_DELETED -> source.app
+                        else -> source.app.copy(rowId = app.rowId, status = app.status)
+                    }
+                    viewState = viewState.copy(
+                        appLoadingState = AppLoadingState.Loaded,
+                        rowId = preview.rowId,
+                        app = preview
+                    )
+                    return@collect
+                }
                 val previousIconUrl = viewState.app?.iconUrl
                 viewState = if (app == null && viewState.rowId == -1) {
                     AppLog.i("Show details for unwatched ${viewState.appId}", "DetailsView")
@@ -274,21 +327,28 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                             .updateStatus(rowId = viewState.rowId, App.STATUS_DELETED)
                     }
                 } else {
-                    watchApp()
+                    when (source) {
+                        DetailsSource.PlayStore -> watchApp()
+                        is DetailsSource.GitHub -> watchGitHub(source.app)
+                    }
                 }
             }
 
-            DetailsEvent.LoadChangelog -> {
-                viewModelScope.launch {
-                    loadChangelog()
+            is DetailsEvent.NotificationPermission -> {
+                if (event.granted && prefs.useAutoSync) {
+                    viewModelScope.launch { SyncScheduler(context).ensureScheduled(prefs) }
+                } else if (!event.granted && prefs.notificationDisabledToastCount < 3) {
+                    prefs.notificationDisabledToastCount++
+                    emitAction(showToastAction(R.string.notifications_not_enabled))
                 }
             }
 
-            DetailsEvent.ReloadChangelog -> {
-                viewState = viewState.copy(changelogState = ChangelogLoadState.Initial)
-                viewModelScope.launch {
-                    loadChangelog()
+            DetailsEvent.LoadChangelog, DetailsEvent.ReloadChangelog -> {
+                if (changelogJob?.isActive == true) return
+                if (event == DetailsEvent.ReloadChangelog) {
+                    viewState = viewState.copy(changelogState = ChangelogLoadState.Initial)
                 }
+                changelogJob = viewModelScope.launch { loadChangelog() }
             }
 
             DetailsEvent.App ->
@@ -318,13 +378,8 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                 }
             }
 
-            DetailsEvent.Share -> if (viewState.app != null) {
-                emitAction(
-                    DetailsAction.Share(
-                        app = viewState.app!!,
-                        recentChange = viewState.changelogs.firstOrNull() ?: AppChange.empty
-                    )
-                )
+            DetailsEvent.Share -> withAppUrl { app, url ->
+                emitAction(DetailsAction.Share(app, viewState.changelogs.firstOrNull() ?: AppChange.empty, url))
             }
 
             DetailsEvent.Uninstall -> emitAction(
@@ -333,11 +388,10 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                 )
             )
 
-            DetailsEvent.PlayStore -> emitAction(
-                startActivityAction(
-                    intent = Intent().forPlayStore(viewState.appId),
-                )
-            )
+            DetailsEvent.OpenSource -> when (viewState.source) {
+                AppSource.PlayStore -> emitAction(startActivityAction(Intent().forPlayStore(viewState.appId)))
+                AppSource.GitHub -> withAppUrl { _, url -> emitAction(startActivityAction(Intent(Intent.ACTION_VIEW, url.toUri()))) }
+            }
 
             DetailsEvent.Translate -> {
                 val lang = Locale.getDefault().language
@@ -350,6 +404,10 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
             }
 
             is DetailsEvent.OpenUrl -> {
+                if (viewState.source == AppSource.GitHub && event.url.toUri().scheme !in setOf("https", "http")) {
+                    emitAction(showToastAction(R.string.problem_occurred))
+                    return
+                }
                 emitAction(
                     action = startActivityAction(
                         Intent(
@@ -362,19 +420,44 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
         }
     }
 
-    private suspend fun loadChangelog() {
-        val localChanges = try {
-            if (viewState.appId.isBlank()) {
-                emptyList()
-            } else {
-                database.changelog()
-                    .ofApp(viewState.appId)
-            }
-        } catch (e: Exception) {
-            AppLog.e("loadChangelog", e)
-            emptyList()
+    private fun withAppUrl(action: (App, String) -> Unit) {
+        val app = viewState.app
+        val url = app?.webUrl
+        if (app == null || url == null) {
+            emitAction(showToastAction(R.string.problem_occurred))
+        } else {
+            action(app, url)
         }
+    }
 
+    private suspend fun loadChangelog() {
+        when (source) {
+            is DetailsSource.GitHub.Preview -> try {
+                val changes = gitHubWatchList.previewChanges(source.app)
+                viewState = viewState.copy(changelogState = ChangelogLoadState.Complete, changelogs = changes)
+            } catch (_: IOException) {
+                viewState = viewState.copy(changelogState = ChangelogLoadState.RemoteError)
+            }
+            is DetailsSource.GitHub.Watch -> try {
+                database.changelog().observeForApp(viewState.appId).distinctUntilChanged().collect { changes ->
+                    viewState = viewState.copy(changelogState = ChangelogLoadState.Complete, changelogs = changes)
+                }
+            } catch (e: SQLException) {
+                AppLog.e("loadChangelog", e)
+                viewState = viewState.copy(changelogState = ChangelogLoadState.RemoteError)
+            }
+            DetailsSource.PlayStore -> loadPlayStoreChangelog(localChanges())
+        }
+    }
+
+    private suspend fun localChanges(): List<AppChange> = try {
+        if (viewState.appId.isBlank()) emptyList() else database.changelog().ofApp(viewState.appId)
+    } catch (e: SQLException) {
+        AppLog.e("loadChangelog", e)
+        emptyList()
+    }
+
+    private suspend fun loadPlayStoreChangelog(localChanges: List<AppChange>) {
         val account = prefs.account?.toAndroidAccount()
         viewState = viewState.copy(
             changelogState = if (localChanges.isEmpty() || account == null) ChangelogLoadState.Initial else ChangelogLoadState.Complete,
@@ -423,6 +506,26 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
             } else {
                 AppTagsTable.Queries.insert(tagId, viewState.appId, database)
             }
+        }
+    }
+
+    private fun watchGitHub(app: App) {
+        viewModelScope.launch {
+            if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
+            val added = try {
+                gitHubWatchList.add(app)
+            } catch (_: IOException) {
+                emitAction(showToastAction(R.string.github_add_failed))
+                return@launch
+            }
+            if (!added) {
+                emitAction(showToastAction(R.string.app_already_added))
+                return@launch
+            }
+            if (!prefs.areNotificationsEnabled && prefs.updatesFrequency > 0) {
+                emitAction(DetailsAction.RequestNotifications)
+            }
+            emitAction(DetailsAction.ShowTagSnackbar(TagSnackbarAppInfo(app)))
         }
     }
 

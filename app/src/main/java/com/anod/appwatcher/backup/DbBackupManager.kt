@@ -4,7 +4,9 @@ import android.net.Uri
 import android.os.Environment
 import androidx.room.withTransaction
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.AppTag
+import com.anod.appwatcher.database.entities.source
 import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.json.MalformedJsonException
@@ -99,6 +101,9 @@ class DbBackupManager(private val context: info.anodsplace.context.ApplicationCo
             db.appTags().delete()
 
             result.apps.forEach { app ->
+                if (app.source == AppSource.GitHub) {
+                    db.changelog().reconcileGitHubHistory(app.appId, app.versionNumber, app.versionName)
+                }
                 db.apps().insert(
                     app.appId, app.packageName, app.versionNumber, app.versionName, app.title,
                     app.creator, app.iconUrl, app.status, app.uploadDate,

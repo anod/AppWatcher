@@ -18,6 +18,9 @@ import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.diagnostics.DiagnosticRecorder
 import com.anod.appwatcher.diagnostics.WorkInfoSource
+import com.anod.appwatcher.github.AtomGitHubFeed
+import com.anod.appwatcher.github.GitHubFeed
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.utils.AppIconLoader
@@ -40,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import org.koin.core.module.Module
 import org.koin.core.module.dsl.bind
@@ -77,6 +81,11 @@ fun createAppModule(): Module = module {
     singleOf(::DriveSyncProblems)
     // Bounds a whole call so a stalled connection cannot keep a background sync waiting indefinitely.
     single { OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build() }
+    single<GitHubFeed> {
+        val cache = Cache(get<Context>().cacheDir.resolve("github-feeds"), 32L * 1024 * 1024)
+        AtomGitHubFeed(get(), cache)
+    }
+    singleOf(::GitHubWatchList)
     singleOf(::RealAppIconLoader) {
         bind<AppIconLoader>()
     }
@@ -104,7 +113,7 @@ fun createAppModule(): Module = module {
             }
             .build()
     }
-    factory {
+    single {
         UpdateCheck(
             context = get(),
             packageStates = get(),
@@ -117,6 +126,7 @@ fun createAppModule(): Module = module {
             uploadDateParserCache = get(),
             deviceRegistrationNotification = get(),
             driveSyncProblems = get(),
+            gitHubWatchList = get(),
             koin = getKoin(),
             // Below WorkManager's 10 minute execution limit, so a stalled sync records itself as interrupted.
             syncTimeout = 6.minutes

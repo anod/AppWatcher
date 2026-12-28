@@ -2,6 +2,7 @@
 package com.anod.appwatcher.sync
 
 import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.database.entities.AppSource
 
 data class UpdatedApp(
     val packageName: String,
@@ -33,6 +34,8 @@ data class UpdatedApp(
         isNewUpdate
     )
 
+    internal val source: AppSource get() = AppSource.fromId(packageName)
+
     val canUpdateOnDevice: Boolean
-        get() = installedVersionCode > 0 && installedEnabled
+        get() = source == AppSource.PlayStore && installedVersionCode > 0 && installedEnabled
 }

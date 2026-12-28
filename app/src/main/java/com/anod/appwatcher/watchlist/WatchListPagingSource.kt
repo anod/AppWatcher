@@ -9,18 +9,22 @@ import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppListItem
+import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.packageToApp
 import com.anod.appwatcher.installed.InstalledTaskWorker
 import com.anod.appwatcher.model.AppListFilter
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.PackageStateProvider
 import com.anod.appwatcher.utils.stateFor
 import info.anodsplace.applog.AppLog
 import info.anodsplace.framework.content.InstalledApps
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class WatchListPagingSource(
     private val config: Config,
@@ -112,14 +116,18 @@ class WatchListPagingSource(
             hasMissingSnapshotRows = data.size < pageRows.size,
         )
 
-        items.addAll(data.map { (item, snapshotRow) ->
-            SectionItem.App(
-                appListItem = item,
-                isLocal = false,
-                packageInfo = snapshotRow.packageInfo,
-                isPackageEnabled = snapshotRow.isPackageEnabled
-            )
-        })
+        // Section items parse the HTML for the two-line changelog preview.
+        val appItems = withContext(Dispatchers.Default) {
+            data.map { (item, snapshotRow) ->
+                SectionItem.App(
+                    appListItem = item,
+                    isLocal = false,
+                    packageInfo = snapshotRow.packageInfo,
+                    isPackageEnabled = snapshotRow.isPackageEnabled
+                )
+            }
+        }
+        items.addAll(appItems)
 
         val onDeviceOffset = max(0, offset - snapshot.rows.size)
         val onDeviceItems = snapshot.onDeviceItems
@@ -185,10 +193,14 @@ class WatchListPagingSource(
                     lockedFilterQuery,
                     database.apps()
                 )
-                val installedPackageStates = packageStates.load(databaseRows.map { it.packageName })
+                val packages = databaseRows.asSequence().map { it.packageName }.filter { AppSource.fromId(it) == AppSource.PlayStore }
+                val installedPackageStates = packageStates.load(packages.toList())
                 val rows = databaseRows
                     .mapIndexed { index, row ->
-                        val packageState = installedPackageStates.stateFor(row.packageName)
+                        val packageState = when (AppSource.fromId(row.packageName)) {
+                            AppSource.PlayStore -> installedPackageStates.stateFor(row.packageName)
+                            AppSource.GitHub -> PackageState.NotInstalled
+                        }
                         AppListSnapshotRow(
                             databaseRow = row,
                             packageInfo = packageState.packageInfo,
