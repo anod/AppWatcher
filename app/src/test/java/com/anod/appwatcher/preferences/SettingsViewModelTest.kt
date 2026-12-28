@@ -3,6 +3,7 @@ package com.anod.appwatcher.preferences
 import android.app.Activity
 import android.app.Application
 import android.app.Notification
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
@@ -20,6 +21,8 @@ import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AuthAccount
 import com.anod.appwatcher.backup.DbBackupManager
 import com.anod.appwatcher.backup.DbJsonWriter
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblem
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.SchedulesTable
 import com.anod.appwatcher.database.entities.Schedule
@@ -31,8 +34,15 @@ import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.sync.SyncNotification
 import com.anod.appwatcher.sync.SyncScheduler
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
+import com.google.android.gms.auth.api.signin.GoogleSignInClient
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
 import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Status
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
+import com.google.android.gms.tasks.CancellationTokenSource
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.TaskCompletionSource
 import info.anodsplace.applog.AppLog
 import info.anodsplace.compose.ActionablePreferenceItem
 import info.anodsplace.compose.CheckablePreferenceItem
@@ -42,6 +52,7 @@ import info.anodsplace.playservices.GooglePlayServices
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.StringWriter
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -63,11 +74,14 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.annotation.LooperMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -421,7 +435,25 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun turningDriveSyncOffDismissesTheDriveProblemAndIgnoresLateFailures() {
+        preferences.isDriveSyncEnabled = true
+        preferences.driveSyncProblem = DriveSyncProblem.StorageQuotaExceeded.key
+        start()
+        val problems = GlobalContext.get().get<DriveSyncProblems>()
+        val generation = checkNotNull(problems.syncGeneration("test"))
+
+        send(SettingsViewEvent.GDriveSyncToggle(false))
+        val lateFailureHandled = problems.handle(IOException("AccountNotPresent"), "test", generation)
+
+        assertTrue(lateFailureHandled)
+        assertEquals(null, preferences.driveSyncProblem)
+        assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.cancelled)
+        assertTrue(notifications.posted.none { it.first == SyncNotification.GMS_NOTIFICATION_ID })
+    }
+
+    @Test
     fun syncNowWithoutASignedInAccountExplainsWhyNothingHappened() {
+        preferences.isDriveSyncEnabled = true
         start()
 
         send(SettingsViewEvent.GDriveSyncNow)
@@ -501,6 +533,19 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun queuedManualAuthorizationIsDiscardedAfterAccountReplacement() {
+        preferences.isDriveSyncEnabled = true
+        start()
+        val problems = GlobalContext.get().get<DriveSyncProblems>()
+        val action = SettingsViewAction.GDriveErrorIntent(Intent(), generation = checkNotNull(problems.syncGeneration("test")))
+        assertTrue(viewModel.canLaunchDriveIntent(action))
+
+        problems.accountSelected()
+
+        assertFalse(viewModel.canLaunchDriveIntent(action))
+    }
+
+    @Test
     fun cancelledDriveSignInTurnsDriveSyncOffAndReportsTheResultCode() {
         preferences.isDriveSyncEnabled = true
         start()
@@ -514,14 +559,115 @@ class SettingsViewModelTest {
     }
 
     @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class, ShadowSupportedPlayServices::class])
+    fun cancellingAccountSelectionKeepsBackupPausedAndTheSelectionActionEnabled() {
+        preferences.isDriveSyncEnabled = true
+        val problems = GlobalContext.get().get<DriveSyncProblems>()
+        problems.handle(IOException("AccountNotPresent"), "test", checkNotNull(problems.syncGeneration("test")))
+        assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+        actions.clear()
+
+        send(driveSignInResult(Activity.RESULT_CANCELED, null))
+
+        assertTrue(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertTrue(item("drive-sync-now").enabled)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.isEmpty())
+        assertEquals(null, problems.syncGeneration("test"))
+        assertEquals(listOf(SyncNotification.GMS_NOTIFICATION_ID), notifications.posted.map { it.first })
+        assertTrue(notifications.cancelled.isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun switchingOffBackupDiscardsThePendingPickerAndItsLateSuccess() {
+        assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
+        val picker = actions.single() as SettingsViewAction.GDriveErrorIntent
+        assertTrue(viewModel.canLaunchDriveIntent(picker))
+        actions.clear()
+
+        send(SettingsViewEvent.GDriveSyncToggle(false))
+        assertFalse(viewModel.canLaunchDriveIntent(picker))
+        send(driveSignInResult(Activity.RESULT_OK, Intent().putExtra("googleSignInAccount", GoogleSignInAccount.createDefault())))
+
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.isEmpty())
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class, ShadowSupportedPlayServices::class])
+    fun reEnablingBackupDuringSignOutOpensOnlyTheLatestAccountPicker() {
+        val first = TaskCompletionSource<Void>()
+        DriveAccountSelectionClientShadow.signOutResult = first
+        DriveAccountSelectionClientShadow.calls.clear()
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+
+        send(SettingsViewEvent.GDriveSyncNow)
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(item("drive_sync").enabled)
+        send(SettingsViewEvent.GDriveSyncToggle(false))
+        val latest = TaskCompletionSource<Void>()
+        DriveAccountSelectionClientShadow.signOutResult = latest
+        send(SettingsViewEvent.GDriveSyncToggle(true))
+
+        first.setResult(null)
+        idle()
+        assertTrue(actions.isEmpty())
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+
+        latest.setResult(null)
+        awaitUntil("the replacement account picker") { actions.isNotEmpty() }
+        assertEquals("choose-drive-account", (actions.single() as SettingsViewAction.GDriveErrorIntent).intent.action)
+        assertEquals(1, DriveAccountSelectionClientShadow.calls.count { it == "accountPicker" })
+        assertTrue(preferences.isDriveAccountSignInRequired)
+    }
+
+    @Test
+    fun cancelledActivityWithGoogleSignInFailureReportsTheActualErrorWhilePaused() {
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+        val status = Status(GoogleSignInStatusCodes.SIGN_IN_FAILED)
+
+        send(driveSignInResult(Activity.RESULT_CANCELED, Intent().putExtra("googleSignInStatus", status)))
+
+        assertEquals("Drive login error ${status.statusCode}", (actions.single() as SettingsViewAction.ShowToast).text)
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+    }
+
+    @Test
+    fun googlePickerCancellationStatusLeavesPausedSyncEnabledWithoutAnError() {
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+        val status = Status(GoogleSignInStatusCodes.SIGN_IN_CANCELLED)
+
+        send(driveSignInResult(Activity.RESULT_CANCELED, Intent().putExtra("googleSignInStatus", status)))
+
+        assertTrue(actions.isEmpty())
+        assertTrue(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+    }
+
+    @Test
     fun driveSignInResultWithoutAnAccountReportsTheGoogleApiErrorAndKeepsDriveSyncOff() {
         preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
         start()
 
         send(driveSignInResult(Activity.RESULT_OK, Intent().putExtra("unrelated", "extra")))
 
         awaitUntil("the login error") { actions.isNotEmpty() }
         assertFalse(preferences.isDriveSyncEnabled)
+        assertTrue(preferences.isDriveAccountSignInRequired)
         assertEquals("Drive login error ${CommonStatusCodes.INTERNAL_ERROR}", (actions.single() as SettingsViewAction.ShowToast).text)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
     }
@@ -530,12 +676,19 @@ class SettingsViewModelTest {
     fun signedInDriveAccountKeepsDriveSyncOnAndUploadsWatchListChangesWithTheUpdateConstraints() {
         preferences.isWifiOnly = true
         preferences.isRequiresCharging = true
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        preferences.driveSyncProblem = DriveSyncProblem.AccountNotPresent.key
+        preferences.lastDriveSyncTime = 123L
         start()
 
         send(driveSignInResult(Activity.RESULT_OK, Intent().putExtra("googleSignInAccount", GoogleSignInAccount.createDefault())))
 
         awaitUntil("the connected message") { actions.isNotEmpty() }
         assertTrue(preferences.isDriveSyncEnabled)
+        assertFalse(preferences.isDriveAccountSignInRequired)
+        assertEquals(null, preferences.driveSyncProblem)
+        assertEquals(-1L, preferences.lastDriveSyncTime)
         assertEquals(R.string.gdrive_connected, (actions.single() as SettingsViewAction.ShowToast).resId)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
         assertTrue(scheduledDriveUploads().isEmpty())
@@ -558,5 +711,106 @@ class SettingsViewModelTest {
         assertEquals(R.string.no_gdrive_account, (actions.single() as SettingsViewAction.ShowToast).resId)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
         assertTrue(preferences.isDriveSyncEnabled)
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun syncNowWithAMissingAccountRequestsSelectionInsteadOfReusingIt() {
+        assertAccountSelection(SettingsViewEvent.GDriveSyncNow)
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun enablingBackupWithAMissingAccountDoesNotSilentlySignIn() {
+        assertAccountSelection(SettingsViewEvent.GDriveSyncToggle(true))
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun failedSessionResetKeepsBackupPausedAndDoesNotOpenTheAccountPicker() {
+        DriveAccountSelectionClientShadow.signOutResult = TaskCompletionSource()
+        DriveAccountSelectionClientShadow.calls.clear()
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+
+        send(SettingsViewEvent.GDriveSyncNow)
+        DriveAccountSelectionClientShadow.signOutResult.setException(IOException("Cannot reset Drive session"))
+        awaitUntil("the sign-in error") { actions.isNotEmpty() }
+
+        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.single() is SettingsViewAction.ShowToast)
+    }
+
+    @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun cancelledSessionResetStopsProgressAndKeepsBackupPaused() {
+        val cancellation = CancellationTokenSource()
+        DriveAccountSelectionClientShadow.signOutResult = TaskCompletionSource(cancellation.token)
+        DriveAccountSelectionClientShadow.calls.clear()
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+
+        send(SettingsViewEvent.GDriveSyncNow)
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+        cancellation.cancel()
+        awaitUntil("the sign-in error") { actions.isNotEmpty() }
+
+        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertFalse(preferences.isDriveSyncEnabled)
+        assertFalse(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(actions.single() is SettingsViewAction.ShowToast)
+    }
+
+    private fun assertAccountSelection(event: SettingsViewEvent) {
+        DriveAccountSelectionClientShadow.signOutResult = TaskCompletionSource()
+        DriveAccountSelectionClientShadow.calls.clear()
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+
+        send(event)
+
+        assertEquals(listOf("signOut"), DriveAccountSelectionClientShadow.calls)
+        assertTrue(actions.isEmpty())
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        DriveAccountSelectionClientShadow.signOutResult.setResult(null)
+        awaitUntil("the account picker") { actions.isNotEmpty() }
+
+        assertEquals(listOf("signOut", "accountPicker"), DriveAccountSelectionClientShadow.calls)
+        assertEquals("choose-drive-account", (actions.single() as SettingsViewAction.GDriveErrorIntent).intent.action)
+        assertTrue("Opening the picker must not resume backup before selection succeeds", preferences.isDriveAccountSignInRequired)
+    }
+}
+
+@Implements(GoogleSignInClient::class, isInAndroidSdk = false)
+class DriveAccountSelectionClientShadow {
+    @Implementation
+    @Suppress("FunctionName")
+    fun __constructor__(context: Context, options: GoogleSignInOptions) = Unit
+
+    @Implementation
+    fun signOut(): Task<Void> {
+        calls += "signOut"
+        return signOutResult.task
+    }
+
+    @Implementation
+    fun getSignInIntent(): Intent {
+        calls += "accountPicker"
+        return Intent("choose-drive-account")
+    }
+
+    @Implementation
+    fun silentSignIn(): Task<GoogleSignInAccount> = throw AssertionError("Must not silently sign in to a removed Drive account")
+
+    companion object {
+        lateinit var signOutResult: TaskCompletionSource<Void>
+        val calls = mutableListOf<String>()
     }
 }

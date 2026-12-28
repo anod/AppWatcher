@@ -25,6 +25,7 @@ import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.accounts.toAndroidAccount
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.SchedulesTable
@@ -184,6 +185,7 @@ class UpdateCheckRegistrationTest {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            DriveSyncProblems(ApplicationContext(context), notificationManager, preferences),
             GitHubWatchList(database) { error("Unexpected GitHub request") },
             koin.koin,
             syncTimeout

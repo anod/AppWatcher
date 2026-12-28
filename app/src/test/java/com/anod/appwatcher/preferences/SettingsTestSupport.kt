@@ -6,6 +6,7 @@ import android.content.Context
 import com.anod.appwatcher.backup.DbBackupManager
 import com.anod.appwatcher.backup.ExportBackupTask
 import com.anod.appwatcher.backup.ImportBackupTask
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
@@ -55,6 +56,7 @@ fun settingsTestModule(
         single { ExportBackupTask(backup) }
         single { ImportBackupTask(backup) }
         single { UploadServiceContentObserver(app, preferences) }
+        single { DriveSyncProblems(ApplicationContext(app), notifications, preferences) }
     }
 }
 

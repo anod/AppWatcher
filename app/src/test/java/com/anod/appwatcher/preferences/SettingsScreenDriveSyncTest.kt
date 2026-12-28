@@ -65,6 +65,20 @@ class SettingsScreenDriveSyncTest : SettingsScreenTestBase() {
     }
 
     @Test
+    fun missingDriveAccountOffersAccountSelectionInsteadOfAnotherSync() {
+        prefs.isDriveSyncEnabled = true
+        prefs.isDriveAccountSignInRequired = true
+        render()
+
+        row("drive-sync-now").assertIsEnabled()
+            .assert(hasText(context.getString(R.string.google_drive_choose_account)))
+            .assert(hasText(context.getString(R.string.google_drive_account_required)))
+            .performClick()
+
+        assertEquals(listOf<SettingsViewEvent>(SettingsViewEvent.GDriveSyncNow), events)
+    }
+
+    @Test
     fun syncNowIsLockedWhileASyncIsRunning() {
         prefs.isDriveSyncEnabled = true
         render(inProgress = true)
