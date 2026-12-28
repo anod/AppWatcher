@@ -439,6 +439,13 @@ class GitHubReleaseTest {
         assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
         assertEquals(0, harness.dfeApi.bulkDetailsCalls)
         assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_TOKEN_FAILED, false))
+
+        harness.requireInteraction = false
+        harness.tokenUnavailable = true
+        assertEquals(-1, harness.updateCheck.perform(manual))
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_TOKEN_FAILED, false))
     }
 
     @Test

@@ -41,6 +41,7 @@ import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.github.parseRepositories
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.search.GitHubDialogEvent
 import com.anod.appwatcher.search.GitHubDialogState
 import com.anod.appwatcher.search.GitHubDialogViewModel
@@ -99,6 +100,7 @@ class AccountSelectionViewModelTest {
     private val pendingFeed = CompletableDeferred<List<GitHubRelease>>()
     private val feedStarted = CompletableDeferred<Unit>()
     private val dfeApi = FakeDfeApi()
+    private val notifications = TestNotificationManager()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
     private val viewModelStore = ViewModelStore()
     private lateinit var preferences: Preferences
@@ -112,7 +114,7 @@ class AccountSelectionViewModelTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        preferences = Preferences(context, NotificationManager.NoOp(areNotificationsEnabled = true), appScope, DiagnosticAllowlist(emptySet()))
+        preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
         originalCrashReports = preferences.collectCrashReports
         originalUpdateFrequency = preferences.updatesFrequency
         originalVersionCode = preferences.versionCode
@@ -269,6 +271,56 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun playSignInRequestsNotificationsAndSchedulesChecksOnGrant() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        preferences.account = null
+        preferences.updatesFrequency = 3600
+        notifications.areNotificationsEnabled = false
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        val result = AccountSelectionResult.Success(Account(secondAccount, AuthTokenBlocking.ACCOUNT_TYPE))
+        model.handleEvent(PlayAccountEvent.Selected(result))
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(PlayAccountAction.Initialized, withTimeout(5_000) { model.viewActions.first() })
+        assertEquals(PlayAccountAction.RequestNotificationPermission, withTimeout(5_000) { model.viewActions.first() })
+        val workManager = WorkManager.getInstance(context)
+        assertTrue(workManager.getWorkInfosForUniqueWork(SyncScheduler.TAG).get().isEmpty())
+        notifications.areNotificationsEnabled = true
+        model.handleEvent(PlayAccountEvent.NotificationPermissionResult(true))
+        awaitPeriodicSync(workManager)
+    }
+
+    @Test
+    fun retryAfterSelectedAccountTokenFailureFinishesInitializationWithoutAnotherPicker() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        preferences.updatesFrequency = 3600
+        tokenProvider.tokenUnavailable = true
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        val result = AccountSelectionResult.Success(Account(secondAccount, AuthTokenBlocking.ACCOUNT_TYPE))
+        model.handleEvent(PlayAccountEvent.Selected(result))
+        assertEquals(PlayAccess.Failed, model.awaitAccess())
+        tokenProvider.tokenUnavailable = false
+        model.handleEvent(PlayAccountEvent.Retry)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(listOf(secondAccount, secondAccount), tokenProvider.requestedAccounts)
+        assertEquals(0, dfeApi.checkInCalls)
+        assertEquals(1, dfeApi.uploadCalls)
+        awaitPeriodicSync(WorkManager.getInstance(context))
+    }
+
+    private suspend fun awaitPeriodicSync(workManager: WorkManager) {
+        withTimeout(5_000) {
+            while (workManager.getWorkInfosForUniqueWork(SyncScheduler.TAG).get().isEmpty()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+    }
+
+    @Test
     fun temporaryPlayTokenFailureCanRetryWithoutChoosingAnAccount() = runBlocking {
         tokenProvider.releaseFirst.countDown()
         tokenProvider.tokenUnavailable = true
@@ -277,7 +329,7 @@ class AccountSelectionViewModelTest {
         model.handleEvent(PlayAccountEvent.Check)
         assertEquals(PlayAccess.Failed, model.awaitAccess())
         tokenProvider.tokenUnavailable = false
-        model.handleEvent(PlayAccountEvent.Check)
+        model.handleEvent(PlayAccountEvent.Retry)
         assertEquals(PlayAccess.Ready, model.awaitAccess())
         assertEquals(listOf(firstAccount, firstAccount), tokenProvider.requestedAccounts)
     }

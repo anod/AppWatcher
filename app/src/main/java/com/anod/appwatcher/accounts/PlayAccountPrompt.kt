@@ -25,6 +25,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.anod.appwatcher.R
 import com.anod.appwatcher.search.RetryButton
+import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
+import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
+import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
+import info.anodsplace.permissions.AppPermissions
 
 @Composable
 internal fun playAccountViewModel(onAccountReady: () -> Unit = {}): PlayAccountViewModel {
@@ -37,6 +41,9 @@ internal fun playAccountViewModel(onAccountReady: () -> Unit = {}): PlayAccountV
     val authorization = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.handleEvent(PlayAccountEvent.ResumeAuthorization)
     }
+    val permission = rememberLauncherForActivityResult(AppPermissions.Request()) {
+        model.handleEvent(PlayAccountEvent.NotificationPermissionResult(it[POST_NOTIFICATIONS_PERMISSION] == true))
+    }
     LaunchedEffect(model) {
         model.viewActions.collect { action ->
             when (action) {
@@ -44,6 +51,11 @@ internal fun playAccountViewModel(onAccountReady: () -> Unit = {}): PlayAccountV
                 is PlayAccountAction.Authorize -> authorization.launch(action.intent)
                 is PlayAccountAction.Error -> Toast.makeText(context, action.message, Toast.LENGTH_SHORT).show()
                 PlayAccountAction.Initialized -> currentOnAccountReady()
+                PlayAccountAction.RequestNotificationPermission -> if (isPostNotificationsPermissionRequired()) {
+                    permission.launch(postNotificationsPermissionRequestInput())
+                } else {
+                    model.handleEvent(PlayAccountEvent.NotificationPermissionResult(true))
+                }
             }
         }
     }
@@ -59,7 +71,7 @@ internal fun PlayListPrompt(access: PlayAccess, onEvent: (PlayAccountEvent) -> U
             modifier = modifier
         )
         PlayAccess.Checking -> CircularProgressIndicator(modifier = modifier)
-        PlayAccess.Failed -> RetryButton(onRetryClick = { onEvent(PlayAccountEvent.Check) })
+        PlayAccess.Failed -> RetryButton(onRetryClick = { onEvent(PlayAccountEvent.Retry) })
         PlayAccess.Ready -> Unit
     }
 }

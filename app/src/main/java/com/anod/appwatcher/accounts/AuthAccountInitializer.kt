@@ -9,6 +9,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -62,6 +64,8 @@ class AuthAccountInitializer(
     private val deviceRegistrationNotification: DeviceRegistrationNotification
 ) {
     private val initializations = mutableSetOf<Job>()
+    private val initialized = MutableSharedFlow<Unit>()
+    internal val successfulInitializations = initialized.asSharedFlow()
 
     private val deviceRegistration = DeviceRegistration(
         preferences = preferences,
@@ -103,6 +107,9 @@ class AuthAccountInitializer(
             }
             if (!preferences.isDeviceRegistrationRequired) {
                 deviceRegistrationNotification.cancel()
+            }
+            if (initializedAccount.name == account.name && initializedAccount.type == account.type) {
+                initialized.emit(Unit)
             }
             initializedAccount
         } finally {

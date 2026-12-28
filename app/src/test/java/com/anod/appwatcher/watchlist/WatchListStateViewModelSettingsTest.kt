@@ -1,5 +1,6 @@
 package com.anod.appwatcher.watchlist
 
+import android.accounts.Account
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -10,7 +11,12 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.AppWatcherActivity
+import com.anod.appwatcher.accounts.AccountAuthTokenProvider
+import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.DeviceRegistrationNotification
+import com.anod.appwatcher.accounts.FakeDfeApi
+import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
@@ -60,6 +66,18 @@ class WatchListStateViewModelSettingsTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val preferences = Preferences(context, NotificationManager.NoOp(), appScope, DiagnosticAllowlist(emptySet()))
+    private val authToken = AuthTokenBlocking.create(object : AccountAuthTokenProvider {
+        override fun getAuthToken(account: Account) = "token"
+        override fun invalidateAuthToken(token: String) = Unit
+        override fun isAccessible(account: Account) = true
+    }, preferences)
+    private val initializer = AuthAccountInitializer(
+        preferences,
+        authToken,
+        FakeDfeApi(),
+        PlaySessionCoordinator(),
+        DeviceRegistrationNotification(ApplicationContext(context), NotificationManager.NoOp())
+    )
     private val viewModelStore = ViewModelStore()
     private val allFilters = listOf(Filters.ALL, Filters.INSTALLED, Filters.UNINSTALLED, Filters.UPDATABLE)
     private var opened = 0
@@ -73,7 +91,8 @@ class WatchListStateViewModelSettingsTest {
                 single<Application> { context }
                 single<Context> { context }
                 single<CoroutineScope> { appScope }
-                single { AuthTokenBlocking(ApplicationContext(context), preferences) }
+                single { authToken }
+                single { initializer }
                 single { preferences }
                 single { database }
                 single { PackageChangedReceiver() }
@@ -170,6 +189,31 @@ class WatchListStateViewModelSettingsTest {
         assertEquals(0, list.viewState.refreshRequest)
         list.handleEvent(WatchListEvent.UpdateSyncProgress(SyncProgress.Finished))
         assertEquals(SyncProgress.Finished, list.viewState.syncProgress)
+    }
+
+    @Test
+    fun signingInClearsRetainedRefreshPromptsEvenWithAutoSyncOff() {
+        preferences.account = null
+        preferences.updatesFrequency = 0
+        val main = openList()
+        val tag = openList(tagFilter = WatchListTagFilter.Untagged)
+        val prompt = WatchListEvent.UpdateSyncProgress(SyncProgress.PlayAccountRequired)
+        main.handleEvent(prompt)
+        tag.handleEvent(prompt)
+        assertEquals(SyncProgress.PlayAccountRequired, main.viewState.syncProgress)
+        tag.handleEvent(WatchListEvent.UpdateSyncProgress(SyncProgress.Finished))
+
+        val signIn = appScope.async {
+            initializer.initialize(Account("test@example.com", AuthTokenBlocking.ACCOUNT_TYPE), userInitiated = true)
+        }
+        awaitUntil("account initialization") { signIn.isCompleted }
+        runBlocking { signIn.await() }
+        idle()
+        assertEquals(SyncProgress.Finished, main.viewState.syncProgress)
+
+        // A later request for interactive authorization must still be shown for the saved account.
+        main.handleEvent(prompt)
+        assertEquals(SyncProgress.PlayAccountRequired, main.viewState.syncProgress)
     }
 
     @Test

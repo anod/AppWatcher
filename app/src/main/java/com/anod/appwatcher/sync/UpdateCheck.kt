@@ -103,7 +103,7 @@ class UpdateCheck internal constructor(
 
     private val syncMutex = Mutex()
 
-    private data class SyncOutcome(val schedule: Schedule, val gitHubFailed: Boolean) {
+    private data class SyncOutcome(val schedule: Schedule, val gitHubFailed: Boolean, val interactionRequired: Boolean = false) {
         val updateCount = if (schedule.result == Schedule.STATUS_SUCCESS || schedule.found > 0) schedule.found else -1
     }
 
@@ -111,6 +111,7 @@ class UpdateCheck internal constructor(
         constructor(status: Int) : this(status, emptyList(), 0, 0)
 
         data object NotNeeded : PlayResult(Schedule.STATUS_SUCCESS)
+        data object InteractionRequired : PlayResult(Schedule.STATUS_FAILED_NO_TOKEN)
         class Completed(updates: List<UpdatedApp>, checked: Int, unavailable: Int) : PlayResult(Schedule.STATUS_SUCCESS, updates, checked, unavailable)
         class Skipped(status: Int) : PlayResult(status)
         class Failed(val stage: SyncFailureStage, val cause: Throwable) : PlayResult(Schedule.STATUS_FAILED)
@@ -165,6 +166,7 @@ class UpdateCheck internal constructor(
         const val EXTRA_UPDATES_COUNT = "extra_updates_count"
         const val EXTRA_GITHUB_FAILED = "extra_github_failed"
         const val EXTRA_PLAY_ACCOUNT_REQUIRED = "extra_play_account_required"
+        const val EXTRA_PLAY_TOKEN_FAILED = "extra_play_token_failed"
     }
 
     suspend fun perform(extras: Data): Int = syncMutex.withLock {
@@ -308,7 +310,7 @@ class UpdateCheck internal constructor(
 
         performMaintenance(manualSync, finished.finish)
         AppLog.d("Finish::perform()")
-        SyncOutcome(finished, gitHubFailed = manualSync && gitHubFailures > 0)
+        SyncOutcome(finished, gitHubFailed = manualSync && gitHubFailures > 0, interactionRequired = play is PlayResult.InteractionRequired)
     }
 
     private fun reportFailure(schedule: Schedule, stage: SyncFailureStage, cause: Throwable) {
@@ -334,14 +336,16 @@ class UpdateCheck internal constructor(
 
     private fun finishSync(outcome: SyncOutcome) {
         val schedule = outcome.schedule
-        val playAccountRequired = schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT ||
-            schedule.result == Schedule.STATUS_FAILED_NO_TOKEN ||
+        val manual = schedule.reason == Schedule.REASON_MANUAL
+        val playAccountRequired = outcome.interactionRequired ||
+            schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT ||
             schedule.result == Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED
         context.sendBroadcast(Intent(SYNC_STOP).apply {
             `package` = context.actual.packageName
             if (outcome.updateCount >= 0) putExtra(EXTRA_UPDATES_COUNT, outcome.updateCount)
             putExtra(EXTRA_GITHUB_FAILED, outcome.gitHubFailed)
-            putExtra(EXTRA_PLAY_ACCOUNT_REQUIRED, schedule.reason == Schedule.REASON_MANUAL && playAccountRequired)
+            putExtra(EXTRA_PLAY_ACCOUNT_REQUIRED, manual && playAccountRequired)
+            putExtra(EXTRA_PLAY_TOKEN_FAILED, manual && schedule.result == Schedule.STATUS_FAILED_NO_TOKEN && !outcome.interactionRequired)
         })
     }
 
@@ -378,7 +382,7 @@ class UpdateCheck internal constructor(
             }
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
-            PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
+            PlayResult.InteractionRequired
         } catch (_: AccountInaccessibleException) {
             AppLog.w("Account is no longer accessible, skipping Play Store check until it is selected again", "UpdateCheck")
             PlayResult.Skipped(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)

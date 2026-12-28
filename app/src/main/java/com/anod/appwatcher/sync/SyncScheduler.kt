@@ -31,6 +31,23 @@ class SyncScheduler(private val context: info.anodsplace.context.ApplicationCont
 
     constructor(context: Context) : this(info.anodsplace.context.ApplicationContext(context))
 
+    suspend fun afterPlaySignIn(prefs: Preferences, requestNotificationPermission: () -> Unit) {
+        if (prefs.useAutoSync) {
+            ensureScheduled(prefs)
+        } else if (prefs.updatesFrequency > 0) {
+            requestNotificationPermission()
+        }
+    }
+
+    suspend fun onNotificationResult(prefs: Preferences, enabled: Boolean, warnDisabled: () -> Unit) {
+        if (enabled && prefs.useAutoSync) {
+            ensureScheduled(prefs)
+        } else if (!enabled && prefs.notificationDisabledToastCount < 3) {
+            warnDisabled()
+            prefs.notificationDisabledToastCount++
+        }
+    }
+
     suspend fun ensureScheduled(prefs: Preferences) {
         schedule(prefs.isRequiresCharging, prefs.isWifiOnly, prefs.updatesFrequency.toLong(), update = false)
             .first { it !is Operation.State.IN_PROGRESS }

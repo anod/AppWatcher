@@ -1,11 +1,13 @@
 package com.anod.appwatcher.accounts
 
 import android.accounts.Account
+import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
 import androidx.lifecycle.viewModelScope
 import com.anod.appwatcher.R
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.networkConnection
 import com.anod.appwatcher.utils.prefs
@@ -24,9 +26,11 @@ internal val Preferences.needsPlayAccount: Boolean
 
 internal sealed interface PlayAccountEvent {
     data object Check : PlayAccountEvent
+    data object Retry : PlayAccountEvent
     data object Choose : PlayAccountEvent
     class Selected(val result: AccountSelectionResult) : PlayAccountEvent
     data object ResumeAuthorization : PlayAccountEvent
+    class NotificationPermissionResult(val enabled: Boolean) : PlayAccountEvent
 }
 
 internal sealed interface PlayAccountAction {
@@ -34,11 +38,14 @@ internal sealed interface PlayAccountAction {
     class Authorize(val intent: Intent) : PlayAccountAction
     class Error(@StringRes val message: Int) : PlayAccountAction
     data object Initialized : PlayAccountAction
+    data object RequestNotificationPermission : PlayAccountAction
 }
 
 internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountEvent, PlayAccountAction>(), KoinComponent {
     private val initializer: AuthAccountInitializer by inject()
     private val authToken: AuthTokenBlocking by inject()
+    private val context: Context by inject()
+    private var retryAccount: Account? = null
 
     init {
         viewState = PlayAccess.Required
@@ -46,7 +53,17 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
 
     override fun handleEvent(event: PlayAccountEvent) {
         when (event) {
-            PlayAccountEvent.Check -> checkAccess()
+            PlayAccountEvent.Check -> if (retryAccount == null) checkAccess()
+            PlayAccountEvent.Retry -> {
+                if (viewState != PlayAccess.Failed) return
+                val account = retryAccount
+                retryAccount = null
+                if (account != null && account == prefs.account?.toAndroidAccount() && !prefs.needsPlayAccount) {
+                    initialize(account, userInitiated = true)
+                } else {
+                    checkAccess()
+                }
+            }
             PlayAccountEvent.Choose -> emitAction(PlayAccountAction.Choose(prefs.account?.toAndroidAccount()))
             is PlayAccountEvent.Selected -> when (val result = event.result) {
                 AccountSelectionResult.Canceled -> Unit
@@ -56,6 +73,11 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
             PlayAccountEvent.ResumeAuthorization -> {
                 val account = prefs.account?.toAndroidAccount()
                 if (account == null) viewState = PlayAccess.Required else initialize(account, userInitiated = false)
+            }
+            is PlayAccountEvent.NotificationPermissionResult -> viewModelScope.launch {
+                SyncScheduler(context).onNotificationResult(prefs, event.enabled) {
+                    emitAction(PlayAccountAction.Error(R.string.notifications_not_enabled))
+                }
             }
         }
     }
@@ -80,13 +102,11 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
     }
 
     private fun initialize(account: Account, userInitiated: Boolean) {
+        retryAccount = null
         viewState = PlayAccess.Checking
         viewModelScope.launch {
             try {
                 initializer.initialize(account, userInitiated)
-                currentCoroutineContext().ensureActive()
-                viewState = PlayAccess.Ready
-                emitAction(PlayAccountAction.Initialized)
             } catch (e: AuthTokenStartIntent) {
                 currentCoroutineContext().ensureActive()
                 if (userInitiated) {
@@ -95,20 +115,30 @@ internal class PlayAccountViewModel : BaseFlowViewModel<PlayAccess, PlayAccountE
                     initializer.clearDeviceRegistrationAuthorization()
                     showError(R.string.failed_gain_access)
                 }
+                return@launch
             } catch (e: CancellationException) {
                 throw e
             } catch (_: AccountSessionBusyException) {
-                showError(R.string.sync_in_progress_retry)
+                showError(R.string.sync_in_progress_retry, account)
+                return@launch
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 AppLog.d("Play account initialization failed: ${e.javaClass.simpleName}")
-                showError(if (networkConnection.isNetworkAvailable) R.string.failed_gain_access else R.string.check_connection)
+                showError(if (networkConnection.isNetworkAvailable) R.string.failed_gain_access else R.string.check_connection, account)
+                return@launch
+            }
+            currentCoroutineContext().ensureActive()
+            viewState = PlayAccess.Ready
+            emitAction(PlayAccountAction.Initialized)
+            SyncScheduler(context).afterPlaySignIn(prefs) {
+                emitAction(PlayAccountAction.RequestNotificationPermission)
             }
         }
     }
 
-    private fun showError(@StringRes message: Int) {
-        viewState = PlayAccess.Required
+    private fun showError(@StringRes message: Int, account: Account? = null) {
+        retryAccount = account?.takeIf { !prefs.needsPlayAccount && it == prefs.account?.toAndroidAccount() }
+        viewState = if (retryAccount != null) PlayAccess.Failed else PlayAccess.Required
         emitAction(PlayAccountAction.Error(message))
     }
 }

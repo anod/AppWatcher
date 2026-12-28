@@ -50,6 +50,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
     }
     val preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
     var requireInteraction = false
+    var tokenUnavailable = false
     var tokenRequests = 0
         private set
     val updateCheck: UpdateCheck
@@ -68,6 +69,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             override fun getAuthToken(account: Account): String {
                 tokenRequests++
                 if (requireInteraction) throw AuthTokenStartIntent(Intent())
+                if (tokenUnavailable) return ""
                 return "token"
             }
 

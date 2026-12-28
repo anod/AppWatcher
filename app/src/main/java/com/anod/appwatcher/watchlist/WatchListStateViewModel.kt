@@ -18,10 +18,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.CheckTokenError
 import com.anod.appwatcher.accounts.CheckTokenResult
-import com.anod.appwatcher.accounts.needsPlayAccount
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
@@ -138,6 +138,7 @@ class WatchListStateViewModel(
 ) : BaseFlowViewModel<WatchListSharedState, WatchListEvent, ScreenCommonAction>(),
     KoinComponent {
     private val authToken: AuthTokenBlocking by inject()
+    private val accountInitializer: AuthAccountInitializer by inject()
     private val application: Application by inject()
     private val db: AppsDatabase by inject()
     private val packageChangedReceiver: PackageChangedReceiver by inject()
@@ -217,6 +218,15 @@ class WatchListStateViewModel(
         viewModelScope.launch {
             syncProgressFlow(application).collect {
                 handleEvent(WatchListEvent.UpdateSyncProgress(syncProgress = it))
+            }
+        }
+
+        // A mixed refresh reaches every retained list, even when sign-in happens in a different pane.
+        viewModelScope.launch {
+            accountInitializer.successfulInitializations.collect {
+                if (viewState.syncProgress == SyncProgress.PlayAccountRequired) {
+                    viewState = viewState.copy(syncProgress = SyncProgress.Finished)
+                }
             }
         }
 
@@ -315,16 +325,12 @@ class WatchListStateViewModel(
             }
 
             is WatchListEvent.UpdateSyncProgress -> {
-                if (event.syncProgress == SyncProgress.PlayAccountRequired && !prefs.needsPlayAccount) {
-                    viewState = viewState.copy(syncProgress = null)
-                    showRefreshError()
-                    return
-                }
                 viewState = viewState.copy(syncProgress = event.syncProgress)
                 when (event.syncProgress) {
                     SyncProgress.Refreshing -> emitAction(showToastAction(resId = R.string.refresh_scheduled))
                     SyncProgress.NoUpdates -> emitAction(showToastAction(resId = R.string.no_updates_found))
                     SyncProgress.GitHubFailed -> emitAction(showToastAction(resId = R.string.github_refresh_failed))
+                    SyncProgress.PlayTokenFailed -> showRefreshError()
                     SyncProgress.PlayAccountRequired, SyncProgress.Finished -> Unit
                 }
             }
@@ -419,7 +425,7 @@ class WatchListStateViewModel(
         if (!db.apps().hasGitHubApps()) {
             val result = authToken.checkToken(prefs.account?.toAndroidAccount())
             if (result is CheckTokenResult.Error) {
-                if (result.error == CheckTokenError.NoAccount) {
+                if (result.error == CheckTokenError.NoAccount || result.error is CheckTokenError.RequiresInteraction) {
                     viewState = viewState.copy(syncProgress = SyncProgress.PlayAccountRequired)
                 } else {
                     showRefreshError()
