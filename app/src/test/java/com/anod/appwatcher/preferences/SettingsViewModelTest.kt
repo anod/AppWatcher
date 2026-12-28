@@ -537,7 +537,7 @@ class SettingsViewModelTest {
         preferences.isDriveSyncEnabled = true
         start()
         val problems = GlobalContext.get().get<DriveSyncProblems>()
-        val action = SettingsViewAction.GDriveErrorIntent(Intent(), checkNotNull(problems.syncGeneration("test")))
+        val action = SettingsViewAction.GDriveErrorIntent(Intent(), generation = checkNotNull(problems.syncGeneration("test")))
         assertTrue(viewModel.canLaunchDriveIntent(action))
 
         problems.accountSelected()
@@ -599,7 +599,7 @@ class SettingsViewModelTest {
     }
 
     @Test
-    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    @Config(shadows = [DriveAccountSelectionClientShadow::class, ShadowSupportedPlayServices::class])
     fun reEnablingBackupDuringSignOutOpensOnlyTheLatestAccountPicker() {
         val first = TaskCompletionSource<Void>()
         DriveAccountSelectionClientShadow.signOutResult = first
@@ -609,6 +609,8 @@ class SettingsViewModelTest {
         start()
 
         send(SettingsViewEvent.GDriveSyncNow)
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+        assertTrue(item("drive_sync").enabled)
         send(SettingsViewEvent.GDriveSyncToggle(false))
         val latest = TaskCompletionSource<Void>()
         DriveAccountSelectionClientShadow.signOutResult = latest

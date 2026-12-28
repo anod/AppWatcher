@@ -84,7 +84,7 @@ sealed interface SettingsViewAction {
     class ShowToast(@StringRes resId: Int = 0, text: String = "", length: Int = Toast.LENGTH_SHORT) :
         ShowToastActionDefaults(resId, text, length),
         SettingsViewAction
-    class GDriveErrorIntent(val intent: Intent, val generation: Int? = null) : SettingsViewAction
+    class GDriveErrorIntent(val intent: Intent, val generation: Int?) : SettingsViewAction
     object RequestNotificationPermission : SettingsViewAction
     class ExportResult(val result: Int) : SettingsViewAction
     class ImportResult(val result: Int) : SettingsViewAction
@@ -238,7 +238,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                 try {
                     if (prefs.isDriveAccountSignInRequired) {
                         AppLog.i("Requesting Google Drive account selection", "SettingsViewModel")
-                        emitAction(SettingsViewAction.GDriveErrorIntent(gDriveSignIn.accountSelectionIntent()))
+                        emitAction(SettingsViewAction.GDriveErrorIntent(gDriveSignIn.accountSelectionIntent(), generation = null))
                     } else {
                         gDriveSignIn.signIn()
                         if (isActive) onGDriveLoginResult(true, -1)
@@ -248,7 +248,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                 } catch (e: Throwable) {
                     if (!isActive) return@launch
                     when (e) {
-                        is GDriveSignIn.GoogleSignInRequestException -> emitAction(SettingsViewAction.GDriveErrorIntent(e.intent))
+                        is GDriveSignIn.GoogleSignInRequestException -> emitAction(SettingsViewAction.GDriveErrorIntent(e.intent, generation = null))
                         is GDriveSignIn.GoogleSignInFailedException -> onGDriveLoginResult(false, e.resultCode)
                         else -> onGDriveLoginResult(false, 0)
                     }
@@ -326,7 +326,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                     emitAction(showToastAction(resId = R.string.sync_error))
                     if (resolution != null) {
                         AppLog.e("Google Drive sync requires interactive sign in: ${e.message}", "SettingsViewModel")
-                        emitAction(SettingsViewAction.GDriveErrorIntent(resolution, generation))
+                        emitAction(SettingsViewAction.GDriveErrorIntent(resolution, generation = generation))
                     } else if (!driveSyncProblems.handle(e, "SettingsViewModel", generation)) {
                         AppLog.e(e)
                     }
