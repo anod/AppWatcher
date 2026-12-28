@@ -51,8 +51,9 @@ backup replaces the list. Release notes are not in the backup. Restore keeps mat
 history through the saved tag, and the next refresh rebuilds missing notes from the feed
 when available. When rebuilding history or when the saved tag has left the feed, App Watcher
 compares simple numeric tags such as `v1.9` and `v1.10` to avoid announcing an edited older
-release. If no known tags remain in the feed and the latest tag cannot be verified as newer,
-App Watcher remembers the feed without notifying you so it can recognize subsequent releases.
+release. It checks each unfamiliar tag even if an older release was edited and moved to the
+top. If no known tags remain and none can be verified as newer, App Watcher remembers the
+feed without notifying you so it can recognize subsequent releases.
 Obtainium imports only add the repositories you select.
 
 ## Build

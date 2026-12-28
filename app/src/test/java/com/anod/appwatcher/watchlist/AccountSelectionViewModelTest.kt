@@ -689,6 +689,33 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun cancelledSearchCannotRestoreItsQueryWhenTheTokenProviderReportsLostAccess() = runBlocking {
+        tokenProvider.inaccessibleAccount = firstAccount
+        val search = SearchViewModel(SearchViewState())
+        viewModelStore.put("search", search)
+        val action = async(Dispatchers.Unconfined) { search.viewActions.first() }
+        try {
+            val mainLooper = Shadows.shadowOf(Looper.getMainLooper())
+            mainLooper.idle()
+            search.handleEvent(SearchViewEvent.OnSearchEnter("old query"))
+            // Leave the token failure queued on the main thread while another caller records the loss.
+            withTimeout(5_000) {
+                while (tokenProvider.requestedAccounts.isEmpty() || mainLooper.isIdle) delay(1)
+            }
+            assertTrue(preferences.saveAccountSignInRequired(preferences.account!!.toAndroidAccount(), true))
+            search.handleEvent(SearchViewEvent.SearchQueryChange("new query"))
+            mainLooper.idle()
+
+            selectSearchAccount(search, secondAccount)
+            awaitSearchAccount(search, secondAccount, timeoutMillis = 10_000)
+            assertTrue("Cancelled search must not open the chooser", !action.isCompleted)
+            assertEquals(SearchInput.Edit("new query"), search.viewState.input)
+        } finally {
+            action.cancel()
+        }
+    }
+
+    @Test
     fun openingGitHubImportCancelsThePendingPlaySearch() = runBlocking {
         val search = SearchViewModel(SearchViewState())
         viewModelStore.put("search", search)

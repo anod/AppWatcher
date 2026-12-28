@@ -293,6 +293,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         val query = input.query
         val account = prefs.account?.toAndroidAccount()
         val checkTokenResult = authToken.checkToken(account)
+        currentCoroutineContext().ensureActive()
         if (checkTokenResult is CheckTokenResult.Error) {
             if (checkTokenResult.error == CheckTokenError.NoAccount) {
                 requestPlayAccount(input)

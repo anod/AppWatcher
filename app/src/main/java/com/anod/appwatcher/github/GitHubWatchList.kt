@@ -203,11 +203,11 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         if (app.versionName.isEmpty()) return releases
         val known = database.changelog().versionNames(app.appId).toSet()
         if (baseline > 0) return releases.take(baseline).filterNot { it.tag in known }
-        // Without the saved tag, <updated> alone could just be an edit to an older release.
-        val candidates = releases.takeWhile { it.tag !in known }
+        // An edit can move an old tag ahead of a new release, so check each unknown tag.
+        val candidates = releases.filterNot { it.tag in known }
         val overlapsHistory = candidates.size < releases.size
         val saved = app.versionName.numericVersion()
-        val unseen = candidates.takeWhile { release ->
+        val unseen = candidates.filter { release ->
             val version = release.tag.numericVersion()
             if (saved != null && version != null) {
                 version.isNewerThan(saved)
@@ -215,11 +215,13 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
                 overlapsHistory && release.updated.toEpochMilli() > app.uploadTime
             }
         }
-        if (unseen.isEmpty() && !overlapsHistory && releases.isNotEmpty()) {
-            // Re-anchor after a restore or a full feed rollover without replacing the tracked tag
-            // or announcing edits as releases. Keep existing sequence numbers and notes intact.
+        if (unseen.isEmpty() && overlapsHistory) return emptyList()
+        // Remember unverified tags above the new baseline so the next refresh won't announce
+        // them. With no overlap or verified release, the whole feed becomes the anchor.
+        val anchor = candidates.takeWhile { it != unseen.firstOrNull() }
+        if (anchor.isNotEmpty()) {
             val oldest = database.changelog().oldestVersionCode(app.appId) ?: app.versionNumber
-            saveChanges(app, releases, oldest - 1 - releases.size, noNewDetails = false)
+            saveChanges(app, anchor, oldest - 1 - anchor.size, noNewDetails = false)
         }
         return unseen
     }
