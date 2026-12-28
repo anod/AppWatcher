@@ -207,7 +207,7 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         val candidates = releases.filterNot { it.tag in known }
         val overlapsHistory = candidates.size < releases.size
         val saved = app.versionName.numericVersion()
-        val unseen = candidates.filter { release ->
+        val (unseen, anchors) = candidates.partition { release ->
             val version = release.tag.numericVersion()
             if (saved != null && version != null) {
                 version.isNewerThan(saved)
@@ -215,12 +215,10 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
                 overlapsHistory && release.updated.toEpochMilli() > app.uploadTime
             }
         }
-        // Remember unverified tags above the new baseline, or all candidates if none are newer.
-        // Otherwise a later edit could make an older tag look new.
-        val anchor = candidates.takeWhile { it != unseen.firstOrNull() }
-        if (anchor.isNotEmpty()) {
+        // An edit can move any rejected tag above the next baseline, even one below it today.
+        if (anchors.isNotEmpty()) {
             val oldest = database.changelog().oldestVersionCode(app.appId) ?: app.versionNumber
-            saveChanges(app, anchor, oldest - 1 - anchor.size, noNewDetails = false)
+            saveChanges(app, anchors, oldest - 1 - anchors.size, noNewDetails = false)
         }
         return unseen
     }

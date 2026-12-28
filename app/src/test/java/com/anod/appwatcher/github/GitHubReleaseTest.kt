@@ -363,15 +363,17 @@ class GitHubReleaseTest {
         releases = listOf(stable.copy(tag = "v1.9.0"))
         harness.gitHub.add(repo)
         db.changelog().deleteForApp(repo.id)
-        releases = listOf(
-            stable.copy(tag = "v1.10.1"),
-            stable.copy(tag = "v1.10"),
-            stable.copy(tag = "v1.9", updated = stable.updated.plusSeconds(30))
-        )
+        val newer = listOf(stable.copy(tag = "v1.10.1"), stable.copy(tag = "v1.10"))
+        val older = stable.copy(tag = "v1.9", updated = stable.updated.plusSeconds(30))
+        releases = newer + older
         assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
         assertEquals("v1.10.1", db.apps().loadApp(repo.id)?.versionName)
-        assertEquals(listOf("v1.10.1", "v1.10"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertEquals(listOf("v1.10.1", "v1.10", "v1.9"), db.changelog().ofApp(repo.id).map { it.versionName })
         assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(older.copy(updated = stable.updated.plusSeconds(40))) + newer
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("v1.10.1", db.apps().loadApp(repo.id)?.versionName)
         assertEquals(1, harness.notifications.posted.size)
     }
 
@@ -398,15 +400,17 @@ class GitHubReleaseTest {
         releases = listOf(summer)
         assertEquals(0, harness.updateCheck.perform(manual))
 
-        releases = listOf(
-            summer.copy(updated = stable.updated.plusSeconds(30)),
-            stable.copy(tag = "fall", updated = stable.updated.plusSeconds(20)),
-            stable.copy(tag = "winter-old", updated = stable.updated.minusSeconds(10))
-        )
+        val fall = stable.copy(tag = "fall", updated = stable.updated.plusSeconds(20))
+        val winter = stable.copy(tag = "winter-old", updated = stable.updated.minusSeconds(10))
+        releases = listOf(summer.copy(updated = stable.updated.plusSeconds(30)), fall, winter)
         assertEquals(1, harness.updateCheck.perform(manual))
         assertEquals("fall", db.apps().loadApp(repo.id)?.versionName)
-        assertEquals(listOf("fall", "spring", "summer"), db.changelog().ofApp(repo.id).map { it.versionName })
+        assertEquals(listOf("fall", "spring", "summer", "winter-old"), db.changelog().ofApp(repo.id).map { it.versionName })
         assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(winter.copy(updated = stable.updated.plusSeconds(40)), fall)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals("fall", db.apps().loadApp(repo.id)?.versionName)
     }
 
     @Test
