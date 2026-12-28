@@ -31,7 +31,10 @@ import coil3.compose.AsyncImage
 import com.anod.appwatcher.R
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.database.entities.AppSource
+import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.details.gitHubVersion
 import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.Document
@@ -73,9 +76,13 @@ fun MarketAppItem(
                 modifier = Modifier.padding(start = 16.dp)
             ) {
                 Text(text = app.title, style = MaterialTheme.typography.bodyLarge)
-                if (app.creator.isNotEmpty()) {
+                val subtitle = when (app.source) {
+                    AppSource.GitHub -> LocalContext.current.gitHubVersion(app.versionName)
+                    AppSource.PlayStore -> app.creator
+                }
+                if (subtitle.isNotEmpty()) {
                     Text(
-                        text = app.creator,
+                        text = subtitle,
                         maxLines = 1,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -86,7 +93,11 @@ fun MarketAppItem(
                     Text(
                         text = app.uploadDate, maxLines = 1, modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall
                     )
-                    if (isInstalled) {
+                    if (app.source == AppSource.GitHub) {
+                        if (isWatched) {
+                            Text(stringResource(R.string.watching), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (isInstalled) {
                         Text(
                             text = stringResource(id = R.string.installed).toUpperCase(Locale.current),
                             color = MaterialTheme.colorScheme.primary,

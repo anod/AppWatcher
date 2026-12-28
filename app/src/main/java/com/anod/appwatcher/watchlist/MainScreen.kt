@@ -36,6 +36,7 @@ import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.tags.EditTagDialog
 import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
 import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
@@ -145,7 +146,7 @@ private fun onMainAction(
     when (action) {
         is MainViewAction.NavigateTo -> {
             when (action.id) {
-                DrawerItem.Id.Add -> navigateTo(SceneNavKey.Search())
+                DrawerItem.Id.Add -> navigateTo(SceneNavKey.Search(SearchInput.Edit("")))
                 DrawerItem.Id.Installed -> navigateTo(SceneNavKey.Installed(importMode = false))
                 DrawerItem.Id.Refresh -> {}
                 DrawerItem.Id.Settings -> navigateTo(SceneNavKey.Settings)

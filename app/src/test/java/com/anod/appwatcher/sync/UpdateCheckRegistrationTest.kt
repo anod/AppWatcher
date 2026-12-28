@@ -32,6 +32,7 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.Skipped
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.PackageStateCache
 import com.anod.appwatcher.utils.date.UploadDateParserCache
@@ -183,6 +184,7 @@ class UpdateCheckRegistrationTest {
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            GitHubWatchList(database) { error("Unexpected GitHub request") },
             koin.koin,
             syncTimeout
         )

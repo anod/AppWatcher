@@ -12,9 +12,11 @@ import androidx.work.OneTimeWorkRequest
 import androidx.work.Operation
 import androidx.work.PeriodicWorkRequest
 import androidx.work.WorkManager
+import com.anod.appwatcher.preferences.Preferences
 import info.anodsplace.applog.AppLog
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 
 /**
@@ -28,6 +30,11 @@ class SyncScheduler(private val context: info.anodsplace.context.ApplicationCont
         get() = WorkManager.getInstance(context.actual)
 
     constructor(context: Context) : this(info.anodsplace.context.ApplicationContext(context))
+
+    suspend fun ensureScheduled(prefs: Preferences) {
+        schedule(prefs.isRequiresCharging, prefs.isWifiOnly, prefs.updatesFrequency.toLong(), update = false)
+            .first { it !is Operation.State.IN_PROGRESS }
+    }
 
     fun schedule(
         requiresCharging: Boolean,

@@ -2,7 +2,10 @@ package com.anod.appwatcher
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.os.Process
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
@@ -17,6 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.core.content.IntentCompat
 import androidx.core.net.toUri
 import androidx.core.os.bundleOf
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -37,8 +41,9 @@ import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.navigation.rememberResizableListDetailSceneStrategy
 import com.anod.appwatcher.preferences.SelectedTheme
 import com.anod.appwatcher.preferences.SettingsScreenScene
+import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.SearchResultsScreenScene
-import com.anod.appwatcher.search.toViewState
+import com.anod.appwatcher.search.SearchViewState
 import com.anod.appwatcher.sync.SchedulesHistoryScreenScene
 import com.anod.appwatcher.tags.TagWatchListScreenScene
 import com.anod.appwatcher.userLog.UserLogScreenScene
@@ -147,16 +152,21 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
     }
 
     private fun createInitialBackstack(): Array<NavKey> {
+        if (intent.action == Intent.ACTION_SEND && intent.type == "application/json") {
+            val export = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            val readable = export != null && export.scheme == "content" &&
+                checkUriPermission(export, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED
+            val input = if (readable) SearchInput.ObtainiumExport(export.toString()) else SearchInput.UnreadableExport
+            return arrayOf(SceneNavKey.Main, SceneNavKey.Search(input))
+        }
         val extras = intent?.extras ?: bundleOf()
+        extras.getString(EXTRA_GITHUB_REPOSITORIES)?.let { repositories ->
+            return arrayOf(SceneNavKey.Main, SceneNavKey.Search(SearchInput.forNavigation(SearchInput.GitHub(repositories))))
+        }
         if (extras.containsKey(EXTRA_SEARCH_KEYWORD)) {
-            intent!!.extras!!.remove(EXTRA_SEARCH_KEYWORD)
-            return arrayOf(SceneNavKey.Search(
-                keyword = intent?.getStringExtra(EXTRA_SEARCH_KEYWORD) ?: "",
-                focus = intent?.getBooleanExtra(EXTRA_SEARCH_FOCUS, false) ?: false,
-                initiateSearch = intent?.getBooleanExtra(EXTRA_SEARCH_EXACT, false) ?: false,
-                isPackageSearch = intent?.getBooleanExtra(EXTRA_SEARCH_PACKAGE, false) ?: false,
-                isShareSource = intent?.getBooleanExtra(EXTRA_SEARCH_SHARE, false) ?: false,
-            ))
+            val text = extras.getString(EXTRA_SEARCH_KEYWORD).orEmpty()
+            val input = if (extras.getBoolean(EXTRA_SEARCH_EXACT)) SearchInput.parse(text) else SearchInput.Edit(text)
+            return arrayOf(SceneNavKey.Search(SearchInput.forNavigation(input)))
         }
         if (extras.containsKey(EXTRA_LIST_TAG_ID)) {
             val extraTagId = extras.getInt(EXTRA_LIST_TAG_ID)
@@ -226,7 +236,7 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
             )
         ) { key ->
             SearchResultsScreenScene(
-                initialState = key.toViewState(),
+                initialState = SearchViewState(input = key.input),
                 prefs = prefs,
                 navigateBack = { backStack.navigateBackOrFinish() },
                 navigateTo = { backStack.add(it) },
@@ -320,9 +330,8 @@ class AppWatcherActivity : BaseComposeActivity(), KoinComponent {
     companion object {
         const val EXTRA_SEARCH_KEYWORD = "search.keyword"
         const val EXTRA_SEARCH_EXACT = "search.exact"
-        const val EXTRA_SEARCH_SHARE = "search.share"
+        const val EXTRA_GITHUB_REPOSITORIES = "github.repositories"
         const val EXTRA_SEARCH_FOCUS = "search.focus"
-        const val EXTRA_SEARCH_PACKAGE = "search.package"
 
         const val EXTRA_LIST_TAG = "extra_tag"
         const val EXTRA_LIST_TAG_ID = "tag_id"

@@ -14,15 +14,22 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.model.Filters
+import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.utils.PackageChangedReceiver
 import com.anod.appwatcher.utils.PackageStateCache
+import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.notification.NotificationManager
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -132,6 +139,20 @@ class WatchListStateViewModelSettingsTest {
                 }
             }
         )
+    }
+
+    @Test
+    fun watchlistSearchSavesOnlyRepositoryIdentitiesInNavigation() = runBlocking {
+        val list = openList()
+        val export = """{"apps":[{"url":"https://github.com/Owner/Repo","additionalSettings":"private"}]}"""
+        val action = appScope.async { list.viewActions.first() }
+        list.handleEvent(WatchListEvent.FilterByTitle(export))
+        list.handleEvent(WatchListEvent.SearchSubmit)
+        awaitUntil("search navigation") { action.isCompleted }
+        val key = (action.await() as ScreenCommonAction.NavigateTo).navKey as SceneNavKey.Search
+        assertEquals(SearchInput.GitHub("Owner/Repo"), key.input)
+        assertFalse(Json.encodeToString(key).contains("private"))
+        assertEquals("", list.viewState.titleFilter)
     }
 
     @Test
