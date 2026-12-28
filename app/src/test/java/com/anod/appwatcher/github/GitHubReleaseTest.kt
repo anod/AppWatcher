@@ -376,6 +376,30 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun nonNumericFeedRolloverPreservesHistoryAndRecognizesTheNextReleaseOnce() = runBlocking {
+        val original = stable.copy(tag = "spring")
+        releases = listOf(original)
+        harness.gitHub.add(repo)
+        val watched = db.apps().loadApp(repo.id)
+        val previous = db.changelog().ofApp(repo.id).single()
+
+        releases = listOf(stable.copy(tag = "summer", updated = stable.updated.plusSeconds(10)))
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertTrue(harness.notifications.posted.isEmpty())
+        assertEquals(watched, db.apps().loadApp(repo.id))
+        assertEquals(previous, db.changelog().latest(repo.id))
+
+        releases = listOf(stable.copy(tag = "fall", notes = "New", updated = stable.updated.plusSeconds(20))) + releases
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals("fall", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(1, harness.notifications.posted.size)
+        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(3, db.changelog().ofApp(repo.id).size)
+    }
+
+    @Test
     fun missingRestoredTagDoesNotDowngradeToAnEditedReleaseOrBlockFutureUpdates() = runBlocking {
         val v2 = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
         releases = listOf(v2, stable)

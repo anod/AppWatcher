@@ -31,6 +31,9 @@ interface ChangelogTable {
     @Query("SELECT ${Columns.VERSION_NAME} FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
     suspend fun versionNames(appId: String): List<String>
 
+    @Query("SELECT MIN(${Columns.VERSION_CODE}) FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
+    suspend fun oldestVersionCode(appId: String): Int?
+
     @Query("DELETE FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
     suspend fun deleteForApp(appId: String)
 
