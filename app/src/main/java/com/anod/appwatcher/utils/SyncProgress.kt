@@ -12,17 +12,29 @@ import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 
-data class SyncProgress(val isRefreshing: Boolean, val updatesCount: Int)
+enum class SyncProgress {
+    Refreshing,
+    Finished,
+    NoUpdates,
+    GitHubFailed,
+    PlayAccountRequired;
+
+    val isRefreshing: Boolean get() = this == Refreshing
+}
 
 fun syncProgressFlow(application: Application): Flow<SyncProgress> = callbackFlow {
     val syncFinishedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
-                UpdateCheck.SYNC_PROGRESS -> trySendBlocking(SyncProgress(true, 0))
-                UpdateCheck.SYNC_STOP -> {
-                    val updatesCount = intent.getIntExtra(UpdateCheck.EXTRA_UPDATES_COUNT, 0)
-                    trySendBlocking(SyncProgress(false, updatesCount))
-                }
+                UpdateCheck.SYNC_PROGRESS -> trySendBlocking(SyncProgress.Refreshing)
+                UpdateCheck.SYNC_STOP -> trySendBlocking(
+                    when {
+                        intent.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false) -> SyncProgress.GitHubFailed
+                        intent.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false) -> SyncProgress.PlayAccountRequired
+                        intent.getIntExtra(UpdateCheck.EXTRA_UPDATES_COUNT, -1) == 0 -> SyncProgress.NoUpdates
+                        else -> SyncProgress.Finished
+                    }
+                )
             }
         }
     }

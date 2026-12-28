@@ -17,10 +17,14 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.github.GitHubRepository
+import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
+import com.anod.appwatcher.preferences.insertWatchedApp
 import com.anod.appwatcher.sync.SyncScheduler
+import info.anodsplace.framework.net.NetworkConnectivity
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +101,7 @@ class MainViewModelSettingsTest {
                 single<Context> { app }
                 single { preferences }
                 single { database }
+                single { NetworkConnectivity(app) }
             })
         }
     }
@@ -141,6 +146,43 @@ class MainViewModelSettingsTest {
     }
 
     private fun toasts() = actions.filterIsInstance<MainViewAction.ShowToast>()
+
+    @Test
+    fun signedOutMixedWatchlistSchedulesGitHubChecksWithoutRequestingAnAccount() {
+        preferences.account = null
+        preferences.updatesFrequency = 3600
+        runBlocking {
+            GitHubWatchList(database) { emptyList() }.add(requireNotNull(GitHubRepository.parse("Owner/Project")))
+            database.insertWatchedApp("example.app")
+        }
+
+        start()
+
+        awaitScheduledSync()
+        idle()
+        assertTrue(actions.none { it is MainViewAction.ChooseAccount })
+    }
+
+    @Test
+    fun firstLaunchDoesNotRequestAnAccountUntilExplicitlySelected() {
+        preferences.account = null
+        start()
+        send(MainViewEvent.OnResume)
+
+        assertTrue(actions.none { it is MainViewAction.ChooseAccount || it is MainViewAction.ShowToast })
+
+        send(MainViewEvent.ChooseAccount)
+        awaitUntil("the requested account picker") { actions.any { it is MainViewAction.ChooseAccount } }
+        assertEquals(1, actions.filterIsInstance<MainViewAction.ChooseAccount>().size)
+    }
+
+    @Test
+    fun savedAccountStillRequestsDeviceRegistration() {
+        preferences.account = AuthAccount("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE, "", "", "")
+        start()
+
+        awaitUntil("the device registration prompt") { actions.any { it is MainViewAction.ChooseAccount } }
+    }
 
     @Test
     fun startsWithTheSavedWatchListSettings() {

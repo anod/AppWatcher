@@ -24,6 +24,24 @@ class PlaySessionCoordinator {
         action()
     }
 
+    // A mixed sync starts its deadline after acquiring Play, but releases Play before fetching feeds.
+    internal suspend fun <T> withSyncSession(required: Boolean, action: suspend (release: () -> Unit) -> T): T {
+        if (!required) return action {}
+        sessionMutex.lock()
+        var held = true
+        fun release() {
+            if (held) {
+                held = false
+                sessionMutex.unlock()
+            }
+        }
+        return try {
+            action(::release)
+        } finally {
+            release()
+        }
+    }
+
     suspend fun <T> withUserInitiatedSession(action: suspend () -> T): T {
         if (!sessionMutex.tryLock()) {
             throw AccountSessionBusyException()

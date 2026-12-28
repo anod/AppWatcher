@@ -20,6 +20,28 @@ class AppItemStateTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
+    fun githubUpdateShowsTheReleaseTagInsteadOfAnAndroidVersionOrPrice() {
+        val state = calcAppItemState(
+            app = app(versionNumber = 42, status = App.STATUS_UPDATED).copy(
+                appId = "github:owner/project",
+                packageName = "github:owner/project",
+                versionName = "v3-beta"
+            ),
+            recentFlag = false,
+            textColor = Color.Black,
+            primaryColor = Color.Blue,
+            packageInfo = InstalledApps.Info(0, ""),
+            isPackageEnabled = false,
+            context = context
+        )
+
+        assertFalse(state.installed)
+        assertTrue(state.showRecent)
+        assertEquals(Color.Blue, state.color)
+        assertEquals(context.getString(R.string.github_version, "v3-beta"), state.text)
+    }
+
+    @Test
     fun disabledInstalledAppDoesNotShowAvailableUpgrade() {
         val state = calcAppItemState(
             app = app(versionNumber = 200, status = App.STATUS_UPDATED),
