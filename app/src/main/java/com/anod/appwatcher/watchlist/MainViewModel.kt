@@ -8,6 +8,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.viewModelScope
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.AccountInaccessibleException
 import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.anod.appwatcher.accounts.AccountSessionBusyException
 import com.anod.appwatcher.accounts.AuthAccount
@@ -63,6 +64,7 @@ sealed interface MainViewEvent {
     class NavigateToTag(val tag: Tag) : MainViewEvent
     class NotificationPermissionResult(val enabled: Boolean) : MainViewEvent
     data object OnResume : MainViewEvent
+    data object Refresh : MainViewEvent
     class DrawerState(val isOpen: Boolean) : MainViewEvent
 }
 
@@ -74,6 +76,7 @@ sealed interface MainViewAction {
     data class ChooseAccount(val currentAccount: Account?) : MainViewAction
     class NavigateTo(val id: DrawerItem.Id) : MainViewAction
     data object RequestNotificationPermission : MainViewAction
+    data object Refresh : MainViewAction
     class NavigateToTag(val tag: Tag) : MainViewAction
     class DrawerState(val isOpen: Boolean) : MainViewAction
 }
@@ -94,6 +97,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
+    private var promptedSignInLoss = -1
 
     init {
         viewState = MainViewState(
@@ -148,8 +152,8 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                     if (prefs.useAutoSync) scheduleRefresh()
                 }
             }
-        } else if (prefs.isDeviceRegistrationRequired) {
-            requestDeviceRegistration()
+        } else if (prefs.isDeviceRegistrationRequired || prefs.isAccountSignInRequired) {
+            requestAccountSelection()
         }
     }
 
@@ -178,9 +182,13 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             }
 
             is MainViewEvent.NavigateToTag -> emitAction(MainViewAction.NavigateToTag(tag = event.tag))
-            MainViewEvent.ChooseAccount -> emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
+            MainViewEvent.ChooseAccount -> {
+                markSignInPrompted()
+                emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
+            }
             is MainViewEvent.NotificationPermissionResult -> onNotificationResult(event.enabled)
             is MainViewEvent.OnResume -> onResume()
+            MainViewEvent.Refresh -> refresh()
             is MainViewEvent.DrawerState -> {
                 viewState = viewState.copy(isDrawerOpen = event.isOpen)
                 emitAction(MainViewAction.DrawerState(isOpen = event.isOpen))
@@ -191,6 +199,10 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
     private fun onResume() {
         if (viewState.account != prefs.account) {
             viewState = viewState.copy(account = prefs.account)
+        }
+        // Sync may have lost account access while this screen stayed in memory; prompt once per loss.
+        if (prefs.isAccountSignInRequired && !isCurrentLossPrompted) {
+            requestAccountSelection()
         }
         initAccount()
         AppLog.d("mark updates as viewed.")
@@ -274,7 +286,19 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 throw e
             } catch (_: DeviceRegistrationException) {
                 currentCoroutineContext().ensureActive()
-                requestDeviceRegistration()
+                requestAccountSelection()
+            } catch (_: AccountInaccessibleException) {
+                currentCoroutineContext().ensureActive()
+                if (userInitiated) {
+                    // Re-opening the chooser for the account just picked would loop.
+                    pendingAccountInitialization = null
+                    markSignInPrompted()
+                    viewState = viewState.copy(account = prefs.account, accountInitializedRetries = 0)
+                    showAccountErrorToast("")
+                } else if (!isCurrentLossPrompted) {
+                    // A resume may already have prompted for this loss while initialization was finishing.
+                    requestAccountSelection()
+                }
             } catch (_: AccountSessionBusyException) {
                 currentCoroutineContext().ensureActive()
                 emitAction(showToastAction(
@@ -291,8 +315,25 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         }
     }
 
-    private fun requestDeviceRegistration() {
+    // Lost Play access blocks only a Play-only refresh; GitHub releases refresh without Play while the sync
+    // skips the Play check on its own.
+    private fun refresh() {
+        if (!prefs.isAccountSignInRequired) {
+            emitAction(MainViewAction.Refresh)
+            return
+        }
+        viewModelScope.launch {
+            if (database.apps().hasGitHubApps()) {
+                emitAction(MainViewAction.Refresh)
+            } else {
+                requestAccountSelection()
+            }
+        }
+    }
+
+    private fun requestAccountSelection() {
         pendingAccountInitialization = null
+        markSignInPrompted()
         viewState = viewState.copy(
             account = prefs.account,
             accountInitializedRetries = 0
@@ -300,6 +341,16 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         showAccountErrorToast("")
         emitAction(MainViewAction.ChooseAccount(prefs.account?.toAndroidAccount()))
     }
+
+    // Only a chooser shown while sign-in is required answers the current loss; a later loss prompts again.
+    private fun markSignInPrompted() {
+        if (prefs.isAccountSignInRequired) {
+            promptedSignInLoss = prefs.accountSignInLoss
+        }
+    }
+
+    private val isCurrentLossPrompted: Boolean
+        get() = prefs.isAccountSignInRequired && prefs.accountSignInLoss == promptedSignInLoss
 
     private suspend fun scheduleRefresh() {
         SyncScheduler(context).ensureScheduled(prefs)

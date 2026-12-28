@@ -169,6 +169,7 @@ private fun ScheduleRow(schedule: Schedule, dateFormat: DateFormat) {
                     Schedule.STATUS_SKIPPED_MIN_TIME -> "Last update less than second"
                     Schedule.STATUS_SKIPPED_NO_WIFI -> "Wifi not enabled"
                     Schedule.STATUS_SKIPPED_DEVICE_REGISTRATION -> stringResource(R.string.device_registration_required_description)
+                    Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED -> stringResource(R.string.account_sign_in_required_description)
                     else -> ""
                 }
                 else -> ""
