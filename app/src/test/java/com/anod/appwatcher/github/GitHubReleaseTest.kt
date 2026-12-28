@@ -410,6 +410,25 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun editingAnOlderTagSeenDuringPartialRolloverDoesNotAnnounceIt() = runBlocking {
+        val spring = stable.copy(tag = "spring")
+        val winter = stable.copy(tag = "winter", updated = stable.updated.minusSeconds(10))
+        val autumn = stable.copy(tag = "autumn", updated = stable.updated.minusSeconds(20))
+        releases = listOf(spring, winter)
+        harness.gitHub.add(repo)
+
+        releases = listOf(winter, autumn)
+        assertEquals(0, harness.updateCheck.perform(manual))
+
+        releases = listOf(autumn.copy(updated = stable.updated.plusSeconds(10)), winter)
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertTrue(harness.notifications.posted.isEmpty())
+        assertEquals("spring", db.apps().loadApp(repo.id)?.versionName)
+        assertEquals(listOf("spring", "winter", "autumn"), db.changelog().ofApp(repo.id).map { it.versionName })
+    }
+
+    @Test
     fun nonNumericFeedRolloverPreservesHistoryAndRecognizesTheNextReleaseOnce() = runBlocking {
         val original = stable.copy(tag = "spring")
         releases = listOf(original)
