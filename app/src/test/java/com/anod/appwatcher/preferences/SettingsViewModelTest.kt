@@ -599,6 +599,34 @@ class SettingsViewModelTest {
     }
 
     @Test
+    @Config(shadows = [DriveAccountSelectionClientShadow::class])
+    fun reEnablingBackupDuringSignOutOpensOnlyTheLatestAccountPicker() {
+        val first = TaskCompletionSource<Void>()
+        DriveAccountSelectionClientShadow.signOutResult = first
+        DriveAccountSelectionClientShadow.calls.clear()
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        start()
+
+        send(SettingsViewEvent.GDriveSyncNow)
+        send(SettingsViewEvent.GDriveSyncToggle(false))
+        val latest = TaskCompletionSource<Void>()
+        DriveAccountSelectionClientShadow.signOutResult = latest
+        send(SettingsViewEvent.GDriveSyncToggle(true))
+
+        first.setResult(null)
+        idle()
+        assertTrue(actions.isEmpty())
+        assertTrue(viewModel.viewStates.value.isProgressVisible)
+
+        latest.setResult(null)
+        awaitUntil("the replacement account picker") { actions.isNotEmpty() }
+        assertEquals("choose-drive-account", (actions.single() as SettingsViewAction.GDriveErrorIntent).intent.action)
+        assertEquals(1, DriveAccountSelectionClientShadow.calls.count { it == "accountPicker" })
+        assertTrue(preferences.isDriveAccountSignInRequired)
+    }
+
+    @Test
     fun cancelledActivityWithGoogleSignInFailureReportsTheActualErrorWhilePaused() {
         preferences.isDriveSyncEnabled = true
         preferences.isDriveAccountSignInRequired = true

@@ -40,9 +40,11 @@ import info.anodsplace.playservices.GooglePlayServices
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
@@ -104,6 +106,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     private val diagnostics: DiagnosticRecorder by inject()
     private val driveSyncProblems: DriveSyncProblems by inject()
     private val gDriveSignIn: GDriveSignIn by lazy { GDriveSignIn(ApplicationContext(application)) }
+    private var driveSignInJob: Job? = null
 
     init {
         viewState = SettingsViewState(
@@ -221,6 +224,7 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     }
 
     private fun gDriveSyncToggle(checked: Boolean) {
+        driveSignInJob?.cancel()
         if (prefs.isDriveSyncEnabled != checked) {
             prefs.isDriveSyncEnabled = checked
             driveSyncProblems.clear()
@@ -230,18 +234,19 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                 isProgressVisible = true,
                 items = preferenceItems(prefs, inProgress = true, playServices, application, diagnostics.state.value)
             )
-            viewModelScope.launch {
+            driveSignInJob = viewModelScope.launch {
                 try {
                     if (prefs.isDriveAccountSignInRequired) {
                         AppLog.i("Requesting Google Drive account selection", "SettingsViewModel")
                         emitAction(SettingsViewAction.GDriveErrorIntent(gDriveSignIn.accountSelectionIntent()))
                     } else {
                         gDriveSignIn.signIn()
-                        onGDriveLoginResult(true, -1)
+                        if (isActive) onGDriveLoginResult(true, -1)
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
+                    if (!isActive) return@launch
                     when (e) {
                         is GDriveSignIn.GoogleSignInRequestException -> emitAction(SettingsViewAction.GDriveErrorIntent(e.intent))
                         is GDriveSignIn.GoogleSignInFailedException -> onGDriveLoginResult(false, e.resultCode)
