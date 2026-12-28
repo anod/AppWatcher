@@ -42,7 +42,7 @@ class InstalledListViewModelSettingsTest {
     private val context = ApplicationProvider.getApplicationContext<Application>()
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val preferences = Preferences(context, NotificationManager.NoOp(), appScope, DiagnosticAllowlist(emptySet()))
-    private val authToken = AuthTokenBlocking.create(GrantingTokenProvider())
+    private val authToken = AuthTokenBlocking.create(GrantingTokenProvider(), preferences)
     private val viewModelStore = ViewModelStore()
 
     @Before
@@ -96,5 +96,7 @@ class InstalledListViewModelSettingsTest {
         override fun getAuthToken(account: Account) = "token"
 
         override fun invalidateAuthToken(token: String) = Unit
+
+        override fun isAccessible(account: Account) = true
     }
 }

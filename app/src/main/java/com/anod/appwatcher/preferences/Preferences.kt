@@ -1,5 +1,6 @@
 package com.anod.appwatcher.preferences
 
+import android.accounts.Account
 import android.annotation.SuppressLint
 import android.app.UiModeManager
 import android.content.Context
@@ -105,8 +106,63 @@ class Preferences(
     val isDeviceRegistrationAuthorized: Boolean
         get() = devicePreferences.getBoolean(DEVICE_REGISTRATION_AUTHORIZED, false)
 
+    /** The Drive backup problem the user was last notified about, until it is cleared. */
+    var driveSyncProblem: String?
+        get() = devicePreferences.getString(DRIVE_SYNC_PROBLEM, null)
+        set(value) = devicePreferences.edit().apply {
+            if (value == null) remove(DRIVE_SYNC_PROBLEM) else putString(DRIVE_SYNC_PROBLEM, value)
+        }.apply()
+
+    var isDriveAccountSignInRequired: Boolean
+        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, false)
+        set(value) = devicePreferences.edit().putBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, value).apply()
+
     val deviceConfigRevision: Int
         get() = devicePreferences.getInt(DEVICE_CONFIG_REVISION, 0)
+
+    /** The saved account lost access to the app; scheduled sync stays paused until a token refresh for it succeeds. */
+    val isAccountSignInRequired: Boolean
+        get() = accountSnapshot?.name?.let { it == inaccessibleAccountName } == true
+
+    private val inaccessibleAccountName: String?
+        get() = devicePreferences.getString(INACCESSIBLE_ACCOUNT_NAME, null)
+
+    // Serializes pause writes so each one checks the saved account it applies to.
+    private val inaccessibleAccountLock = Any()
+
+    /** Advances in memory each time a loss of access is recorded, so a screen can prompt once per loss. */
+    @Volatile
+    var accountSignInLoss = 0
+        private set
+
+    /**
+     * Records that [account] lost access, or clears that once it regains access. Results for an account
+     * that is no longer saved are ignored, so a late result cannot pause or resume the saved account.
+     */
+    suspend fun saveAccountSignInRequired(account: Account, required: Boolean): Boolean {
+        if (required == (inaccessibleAccountName == account.name)) {
+            return true
+        }
+        return withContext(Dispatchers.IO) {
+            synchronized(inaccessibleAccountLock) {
+                val savedAccount = accountSnapshot
+                if (savedAccount?.name != account.name || savedAccount.type != account.type) {
+                    return@withContext true
+                }
+                if (required) {
+                    // Advanced before the commit, so a visible pause never carries an older loss.
+                    accountSignInLoss++
+                }
+                devicePreferences.edit().apply {
+                    if (required) {
+                        putString(INACCESSIBLE_ACCOUNT_NAME, account.name)
+                    } else {
+                        remove(INACCESSIBLE_ACCOUNT_NAME)
+                    }
+                }.commit()
+            }
+        }
+    }
 
     val isDeviceRegistrationRequired: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
@@ -144,6 +200,10 @@ class Preferences(
         deviceRegistrationAuthorized: Boolean?,
         deviceConfigRevision: Int?
     ): SharedPreferences.Editor = devicePreferences.edit().apply {
+        if (account?.name != accountSnapshot?.name || account?.type != accountSnapshot?.type) {
+            // Lost access belongs to the previous account.
+            remove(INACCESSIBLE_ACCOUNT_NAME)
+        }
         if (account == null) {
             remove(ACCOUNT_NAME)
             remove(ACCOUNT_TYPE)
@@ -326,6 +386,9 @@ class Preferences(
         private const val DEVICE_REGISTRATION_PENDING = "device_registration_pending"
         private const val DEVICE_REGISTRATION_AUTHORIZED = "device_registration_authorized"
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
+        private const val DRIVE_SYNC_PROBLEM = "drive_sync_problem"
+        private const val DRIVE_ACCOUNT_SIGN_IN_REQUIRED = "drive_account_sign_in_required"
+        private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"
         private const val SORT_INDEX = "sort_index"

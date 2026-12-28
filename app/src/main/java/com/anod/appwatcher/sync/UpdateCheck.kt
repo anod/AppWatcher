@@ -9,6 +9,7 @@ import android.provider.BaseColumns
 import android.text.format.DateUtils
 import androidx.work.Data
 import com.anod.appwatcher.BuildConfig
+import com.anod.appwatcher.accounts.AccountInaccessibleException
 import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.AuthTokenTimeoutException
@@ -16,6 +17,7 @@ import com.anod.appwatcher.accounts.AuthTokenUnavailableException
 import com.anod.appwatcher.accounts.DeviceRegistrationException
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.backup.gdrive.GDriveSilentSignIn
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.database.AppListTable
@@ -92,6 +94,7 @@ class UpdateCheck internal constructor(
     private val uploadDateParserCache: UploadDateParserCache,
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
+    private val driveSyncProblems: DriveSyncProblems,
     private val gitHubWatchList: GitHubWatchList,
     private val koin: Koin,
     /** Caps active sync time after acquiring the session; WorkManager cancellation also interrupts the session wait. */
@@ -242,6 +245,10 @@ class UpdateCheck internal constructor(
         val play = when {
             !needsPlay -> PlayResult.NotNeeded
             preferences.account == null -> PlayResult.Skipped(Schedule.STATUS_FAILED_NO_ACCOUNT)
+            !manualSync && preferences.isAccountSignInRequired -> {
+                AppLog.w("Account requires sign in, skipping scheduled Play Store check until it is accessible again", "UpdateCheck")
+                PlayResult.Skipped(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
+            }
             else -> checkPlayStoreInSession(schedule, lastUpdatesViewed)
         }
         releasePlay()
@@ -327,7 +334,9 @@ class UpdateCheck internal constructor(
 
     private fun finishSync(outcome: SyncOutcome) {
         val schedule = outcome.schedule
-        val playAccountRequired = schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT || schedule.result == Schedule.STATUS_FAILED_NO_TOKEN
+        val playAccountRequired = schedule.result == Schedule.STATUS_FAILED_NO_ACCOUNT ||
+            schedule.result == Schedule.STATUS_FAILED_NO_TOKEN ||
+            schedule.result == Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED
         context.sendBroadcast(Intent(SYNC_STOP).apply {
             `package` = context.actual.packageName
             if (outcome.updateCount >= 0) putExtra(EXTRA_UPDATES_COUNT, outcome.updateCount)
@@ -360,6 +369,8 @@ class UpdateCheck internal constructor(
                 )
             } catch (e: AuthTokenStartIntent) {
                 throw e
+            } catch (e: AccountInaccessibleException) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -368,6 +379,9 @@ class UpdateCheck internal constructor(
         } catch (e: AuthTokenStartIntent) {
             AppLog.e("AuthToken: require interactive sign in")
             PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
+        } catch (_: AccountInaccessibleException) {
+            AppLog.w("Account is no longer accessible, skipping Play Store check until it is selected again", "UpdateCheck")
+            PlayResult.Skipped(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED)
         } catch (e: AuthTokenUnavailableException) {
             AppLog.e("Cannot receive access token", e)
             PlayResult.Skipped(Schedule.STATUS_FAILED_NO_TOKEN)
@@ -512,6 +526,8 @@ class UpdateCheck internal constructor(
                     includeDetails = true,
                     forUpdateCheck = false
                 ).filterDocuments(AppDetailsFilter.hasAppDetails)
+            } catch (e: AccountInaccessibleException) {
+                throw e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -873,6 +889,7 @@ class UpdateCheck internal constructor(
     }
 
     private suspend fun performGDriveSync(pref: Preferences, now: Long) {
+        val generation = driveSyncProblems.syncGeneration("UpdateCheck") ?: return
         val driveSyncTime = pref.lastDriveSyncTime
         if (driveSyncTime == (-1).toLong() || now > DateUtils.DAY_IN_MILLIS + driveSyncTime) {
             AppLog.d("DriveSync perform sync")
@@ -880,18 +897,21 @@ class UpdateCheck internal constructor(
 
             try {
                 AppLog.i("Perform Google Drive sync", "UpdateCheck")
-                val completed = syncGDriveWithin(DRIVE_SYNC_TIMEOUT_MILLIS, signIn::signInLocked) { googleAccount ->
+                val completed = syncGDriveWithin(
+                    DRIVE_SYNC_TIMEOUT_MILLIS,
+                    signIn = { signIn.signInLocked { driveSyncProblems.notifySignInRequired(generation) } }
+                ) { googleAccount ->
                     koin.get<GDriveSync> { parametersOf(googleAccount) }.doSync()
                 }
                 if (completed) {
-                    pref.lastDriveSyncTime = System.currentTimeMillis()
+                    driveSyncProblems.syncSucceeded(generation)
                 } else {
                     AppLog.e("Perform Google Drive sync timed out after ${DRIVE_SYNC_TIMEOUT_MILLIS}ms", "UpdateCheck")
                 }
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
                     AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")
-                } else {
+                } else if (!driveSyncProblems.handle(e, "UpdateCheck", generation)) {
                     AppLog.e("Perform Google Drive sync exception: ${e.message}", "UpdateCheck", e)
                 }
             }

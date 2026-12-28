@@ -12,6 +12,7 @@ import com.anod.appwatcher.accounts.AuthTokenStartIntent
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
+import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.github.GitHubFeed
@@ -68,6 +69,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             }
 
             override fun invalidateAuthToken(token: String) = Unit
+            override fun isAccessible(account: Account) = true
         }
         return UpdateCheck(
             ApplicationContext(context),
@@ -78,7 +80,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             NetworkConnectivity(context),
             AuthAccountInitializer(
                 preferences,
-                AuthTokenBlocking.create(tokenProvider),
+                AuthTokenBlocking.create(tokenProvider, preferences),
                 dfeApi,
                 coordinator,
                 deviceRegistrationNotification
@@ -86,6 +88,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             UploadDateParserCache(),
             coordinator,
             deviceRegistrationNotification,
+            DriveSyncProblems(ApplicationContext(context), notifications, preferences),
             gitHub,
             koin.koin,
             syncTimeout

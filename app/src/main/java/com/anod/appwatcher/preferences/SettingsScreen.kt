@@ -94,7 +94,9 @@ fun SettingsScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
             when (action) {
                 is SettingsViewAction.ExportResult -> onExportResult(action.result, context)
                 is SettingsViewAction.ImportResult -> onImportResult(action.result, context)
-                is SettingsViewAction.GDriveErrorIntent -> gDriveErrorIntentRequest.launch(action.intent)
+                is SettingsViewAction.GDriveErrorIntent -> if (viewModel.canLaunchDriveIntent(action)) {
+                    gDriveErrorIntentRequest.launch(action.intent)
+                }
                 SettingsViewAction.RequestNotificationPermission -> {
                     if (isPostNotificationsPermissionRequired()) {
                         notificationPermissionRequest.launch(postNotificationsPermissionRequestInput())
