@@ -266,7 +266,8 @@ class GitHubReleaseTest {
         harness.preferences.account = null
         assertTrue(harness.gitHub.add(repo))
         assertFalse(harness.gitHub.add(requireNotNull(GitHubRepository.parse(repo.feedUrl.lowercase()))))
-        assertEquals(0, harness.updateCheck.perform(manual))
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertTrue(harness.notifications.posted.isEmpty())
         assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
         releases = listOf(stable.copy(tag = "v3-beta", notes = "Preview"), stable.copy(tag = "v2"), stable)
         harness.preferences.lastUpdateTime = -1
@@ -277,10 +278,19 @@ class GitHubReleaseTest {
         assertEquals("Preview", item.changeDetails)
         assertEquals(listOf("v3-beta", "v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
         assertEquals(1, harness.notifications.posted.size)
-        assertEquals(0, harness.dfeApi.uploadCalls)
+        assertFalse(harness.preferences.isLastUpdatesViewed)
+
+        harness.preferences.lastUpdateTime = -1
+        assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
+        assertEquals(1, harness.notifications.posted.size)
+        assertEquals(App.STATUS_UPDATED, db.apps().gitHubApps().single().status)
         harness.preferences.isLastUpdatesViewed = true
         assertEquals(0, harness.updateCheck.perform(manual))
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
         assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
+        assertEquals(0, harness.tokenRequests)
+        assertEquals(0, harness.dfeApi.uploadCalls)
+        assertEquals(0, harness.dfeApi.bulkDetailsCalls)
     }
 
     @Test
@@ -429,6 +439,13 @@ class GitHubReleaseTest {
         assertEquals("v2", db.apps().loadApp(repo.id)?.versionName)
         assertEquals(0, harness.dfeApi.bulkDetailsCalls)
         assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_TOKEN_FAILED, false))
+
+        harness.requireInteraction = false
+        harness.tokenUnavailable = true
+        assertEquals(-1, harness.updateCheck.perform(manual))
+        assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
+        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_TOKEN_FAILED, false))
     }
 
     @Test

@@ -7,6 +7,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Looper
 import androidx.lifecycle.ViewModelStore
+import androidx.paging.LoadState
+import androidx.paging.PagingData
+import androidx.paging.PagingDataEvent
+import androidx.paging.PagingDataPresenter
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkManager
@@ -24,6 +28,10 @@ import com.anod.appwatcher.accounts.CheckTokenResult
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.FakeDfeApi
+import com.anod.appwatcher.accounts.PlayAccess
+import com.anod.appwatcher.accounts.PlayAccountAction
+import com.anod.appwatcher.accounts.PlayAccountEvent
+import com.anod.appwatcher.accounts.PlayAccountViewModel
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppsDatabase
@@ -36,10 +44,13 @@ import com.anod.appwatcher.github.GitHubRelease
 import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.github.parseRepositories
+import com.anod.appwatcher.history.HistoryListViewModel
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.search.GitHubDialogEvent
 import com.anod.appwatcher.search.GitHubDialogState
 import com.anod.appwatcher.search.GitHubDialogViewModel
+import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.SearchStatus
 import com.anod.appwatcher.search.SearchViewEvent
@@ -47,6 +58,10 @@ import com.anod.appwatcher.search.SearchViewModel
 import com.anod.appwatcher.search.SearchViewState
 import com.anod.appwatcher.search.importPreview
 import com.anod.appwatcher.sync.SyncScheduler
+import com.anod.appwatcher.utils.date.UploadDateParserCache
+import com.anod.appwatcher.wishlist.WishListViewModel
+import finsky.api.DfeApi
+import finsky.protos.ResponseWrapper
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.framework.net.NetworkConnectivity
@@ -62,10 +77,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -95,6 +113,8 @@ class AccountSelectionViewModelTest {
     private val pendingFeed = CompletableDeferred<List<GitHubRelease>>()
     private val feedStarted = CompletableDeferred<Unit>()
     private val dfeApi = FakeDfeApi()
+    private val playListRequests = mutableListOf<Triple<String, String?, String>>()
+    private val notifications = TestNotificationManager()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
     private val viewModelStore = ViewModelStore()
     private lateinit var preferences: Preferences
@@ -108,7 +128,7 @@ class AccountSelectionViewModelTest {
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        preferences = Preferences(context, NotificationManager.NoOp(areNotificationsEnabled = true), appScope, DiagnosticAllowlist(emptySet()))
+        preferences = Preferences(context, notifications, appScope, DiagnosticAllowlist(emptySet()))
         originalCrashReports = preferences.collectCrashReports
         originalUpdateFrequency = preferences.updatesFrequency
         originalVersionCode = preferences.versionCode
@@ -155,6 +175,20 @@ class AccountSelectionViewModelTest {
                 }
                 single { authToken }
                 single { initializer }
+                single { UploadDateParserCache() }
+                single<DfeApi> {
+                    object : DfeApi by dfeApi {
+                        override suspend fun wishlist(nextPageUrl: String): ResponseWrapper {
+                            playListRequests += Triple("wishlist", preferences.account?.name, nextPageUrl)
+                            return ResponseWrapper.getDefaultInstance()
+                        }
+
+                        override suspend fun purchaseHistory(nextPageUrl: String): ResponseWrapper {
+                            playListRequests += Triple("history", preferences.account?.name, nextPageUrl)
+                            return ResponseWrapper.getDefaultInstance()
+                        }
+                    }
+                }
                 single { NetworkConnectivity(context) }
             })
         }
@@ -236,6 +270,185 @@ class AccountSelectionViewModelTest {
             assertEquals(if (exact) "org.example" else input, search.viewState.searchQuery)
             assertEquals(exact, search.viewState.input is SearchInput.PlayStore.Package)
         }
+    }
+
+    @Test
+    fun signedOutPlayListsWaitForExplicitSelectionAndRegistration() = runBlocking {
+        preferences.account = null
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Required, model.viewState)
+        assertTrue(tokenProvider.requestedAccounts.isEmpty())
+
+        model.handleEvent(PlayAccountEvent.Choose)
+        val picker = withTimeout(5_000) { model.viewActions.first() } as PlayAccountAction.Choose
+        assertEquals(null, picker.account)
+        model.handleEvent(PlayAccountEvent.Selected(AccountSelectionResult.Canceled))
+        assertEquals(PlayAccess.Required, model.viewState)
+        assertEquals(null, preferences.account)
+
+        model.selectPlayAccount(firstAccount)
+        assertEquals(PlayAccess.Checking, model.viewState)
+        tokenProvider.releaseFirst.countDown()
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(firstAccount, preferences.account?.name)
+        assertEquals(1, dfeApi.checkInCalls)
+        assertEquals(1, dfeApi.uploadCalls)
+    }
+
+    @Test
+    fun retainedPlayListsStartAtTheFirstPageForEachSelectedAccount() = runBlocking {
+        val model = PlayAccountViewModel()
+        val wishlist = WishListViewModel()
+        val history = HistoryListViewModel()
+        viewModelStore.put("play", model)
+        viewModelStore.put("wishlist", wishlist)
+        viewModelStore.put("history", history)
+        tokenProvider.releaseFirst.countDown()
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        repeat(2) {
+            loadPlayList(wishlist.pagingData)
+            loadPlayList(history.pagingData)
+        }
+        assertTrue(preferences.saveAccountSignInRequired(Account(firstAccount, AuthTokenBlocking.ACCOUNT_TYPE), required = true))
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Required, model.viewState)
+        model.selectPlayAccount(secondAccount)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        loadPlayList(wishlist.pagingData)
+        loadPlayList(history.pagingData)
+        assertEquals(
+            listOf(
+                Triple("wishlist", firstAccount, ""),
+                Triple("history", firstAccount, ""),
+                Triple("wishlist", secondAccount, ""),
+                Triple("history", secondAccount, "")
+            ),
+            playListRequests
+        )
+    }
+
+    private suspend fun loadPlayList(flow: Flow<PagingData<ListItem>>) = coroutineScope {
+        val presenter = object : PagingDataPresenter<ListItem>() {
+            override suspend fun presentPagingDataEvent(event: PagingDataEvent<ListItem>) = Unit
+        }
+        val collection = launch(Dispatchers.Main.immediate) { presenter.collectFrom(flow.first()) }
+        try {
+            withTimeout(5_000) {
+                while (presenter.loadStateFlow.value?.refresh !is LoadState.NotLoading) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+        } finally {
+            collection.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun retainedPlayListCanCheckAccessAfterMainReplacesItsSignIn() = runBlocking {
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.selectPlayAccount(firstAccount)
+        awaitFirstToken()
+        assertEquals(PlayAccess.Checking, model.viewState)
+
+        selectAccount(secondAccount)
+        awaitAccount(secondAccount)
+        assertEquals(PlayAccess.Required, model.viewState)
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(listOf(firstAccount, secondAccount), tokenProvider.requestedAccounts)
+    }
+
+    @Test
+    fun cancelledPlaySelectionDoesNotResetItsReplacement() = runBlocking {
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.selectPlayAccount(firstAccount)
+        awaitFirstToken()
+        val nextAccess = async(Dispatchers.Unconfined) { model.viewStates.first { it != PlayAccess.Checking } }
+
+        model.selectPlayAccount(secondAccount)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(PlayAccess.Ready, nextAccess.await())
+        assertEquals(secondAccount, preferences.account?.name)
+    }
+
+    @Test
+    fun playSignInRequestsNotificationsAndSchedulesChecksOnGrant() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        preferences.account = null
+        preferences.updatesFrequency = 3600
+        notifications.areNotificationsEnabled = false
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.selectPlayAccount(secondAccount)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(PlayAccountAction.Initialized, withTimeout(5_000) { model.viewActions.first() })
+        assertEquals(PlayAccountAction.RequestNotificationPermission, withTimeout(5_000) { model.viewActions.first() })
+        val workManager = WorkManager.getInstance(context)
+        assertTrue(workManager.getWorkInfosForUniqueWork(SyncScheduler.TAG).get().isEmpty())
+        notifications.areNotificationsEnabled = true
+        model.handleEvent(PlayAccountEvent.NotificationPermissionResult(true))
+        awaitPeriodicSync(workManager)
+    }
+
+    @Test
+    fun retryAfterSelectedAccountTokenFailureFinishesInitializationWithoutAnotherPicker() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        preferences.updatesFrequency = 3600
+        tokenProvider.tokenUnavailable = true
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.selectPlayAccount(secondAccount)
+        assertEquals(PlayAccess.Failed, model.awaitAccess())
+        tokenProvider.tokenUnavailable = false
+        model.handleEvent(PlayAccountEvent.Retry)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(listOf(secondAccount, secondAccount), tokenProvider.requestedAccounts)
+        assertEquals(0, dfeApi.checkInCalls)
+        assertEquals(1, dfeApi.uploadCalls)
+        awaitPeriodicSync(WorkManager.getInstance(context))
+    }
+
+    private suspend fun awaitPeriodicSync(workManager: WorkManager) {
+        withTimeout(5_000) {
+            while (workManager.getWorkInfosForUniqueWork(SyncScheduler.TAG).get().isEmpty()) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+    }
+
+    @Test
+    fun temporaryPlayTokenFailureCanRetryWithoutChoosingAnAccount() = runBlocking {
+        tokenProvider.releaseFirst.countDown()
+        tokenProvider.tokenUnavailable = true
+        val model = PlayAccountViewModel()
+        viewModelStore.put("play", model)
+        model.handleEvent(PlayAccountEvent.Check)
+        assertEquals(PlayAccess.Failed, model.awaitAccess())
+        tokenProvider.tokenUnavailable = false
+        model.handleEvent(PlayAccountEvent.Retry)
+        assertEquals(PlayAccess.Ready, model.awaitAccess())
+        assertEquals(listOf(firstAccount, firstAccount), tokenProvider.requestedAccounts)
+    }
+
+    private fun PlayAccountViewModel.selectPlayAccount(name: String) {
+        handleEvent(PlayAccountEvent.Selected(AccountSelectionResult.Success(Account(name, AuthTokenBlocking.ACCOUNT_TYPE))))
+    }
+
+    private suspend fun PlayAccountViewModel.awaitAccess() = withTimeout(10_000) {
+        while (viewState == PlayAccess.Checking) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            delay(10)
+        }
+        viewState
     }
 
     @Test
@@ -848,6 +1061,7 @@ class AccountSelectionViewModelTest {
         val releaseFirst = CountDownLatch(1)
         val requestedAccounts = CopyOnWriteArrayList<String>()
         var requireInteraction = false
+        var tokenUnavailable = false
 
         @Volatile
         var inaccessibleAccount: String? = null
@@ -869,6 +1083,7 @@ class AccountSelectionViewModelTest {
                 }
             }
             if (requireInteraction) throw AuthTokenStartIntent(Intent())
+            if (tokenUnavailable) return ""
             return "token-${account.name}"
         }
 

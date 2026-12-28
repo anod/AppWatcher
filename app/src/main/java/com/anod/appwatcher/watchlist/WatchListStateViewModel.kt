@@ -18,7 +18,9 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.anod.appwatcher.AppWatcherActivity
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.AuthAccountInitializer
 import com.anod.appwatcher.accounts.AuthTokenBlocking
+import com.anod.appwatcher.accounts.CheckTokenError
 import com.anod.appwatcher.accounts.CheckTokenResult
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
@@ -136,6 +138,7 @@ class WatchListStateViewModel(
 ) : BaseFlowViewModel<WatchListSharedState, WatchListEvent, ScreenCommonAction>(),
     KoinComponent {
     private val authToken: AuthTokenBlocking by inject()
+    private val accountInitializer: AuthAccountInitializer by inject()
     private val application: Application by inject()
     private val db: AppsDatabase by inject()
     private val packageChangedReceiver: PackageChangedReceiver by inject()
@@ -215,6 +218,15 @@ class WatchListStateViewModel(
         viewModelScope.launch {
             syncProgressFlow(application).collect {
                 handleEvent(WatchListEvent.UpdateSyncProgress(syncProgress = it))
+            }
+        }
+
+        // A mixed refresh reaches every retained list, even when sign-in happens in a different pane.
+        viewModelScope.launch {
+            accountInitializer.successfulInitializations.collect {
+                if (viewState.syncProgress == SyncProgress.PlayAccountRequired) {
+                    viewState = viewState.copy(syncProgress = SyncProgress.Finished)
+                }
             }
         }
 
@@ -318,8 +330,8 @@ class WatchListStateViewModel(
                     SyncProgress.Refreshing -> emitAction(showToastAction(resId = R.string.refresh_scheduled))
                     SyncProgress.NoUpdates -> emitAction(showToastAction(resId = R.string.no_updates_found))
                     SyncProgress.GitHubFailed -> emitAction(showToastAction(resId = R.string.github_refresh_failed))
-                    SyncProgress.PlayAccountRequired -> emitAction(showToastAction(resId = R.string.failed_gain_access))
-                    SyncProgress.Finished -> Unit
+                    SyncProgress.PlayTokenFailed -> showRefreshError()
+                    SyncProgress.PlayAccountRequired, SyncProgress.Finished -> Unit
                 }
             }
             WatchListEvent.PlayStoreMyApps -> emitAction(startActivityAction(
@@ -396,27 +408,30 @@ class WatchListStateViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    if (networkConnection.isNetworkAvailable) {
-                        emitAction(showToastAction(
-                            resId = R.string.failed_gain_access,
-                            length = Toast.LENGTH_SHORT
-                        ))
-                    } else {
-                        emitAction(showToastAction(
-                            resId = R.string.check_connection,
-                            length = Toast.LENGTH_SHORT
-                        ))
-                    }
+                    emitAction(showToastAction(resId = if (networkConnection.isNetworkAvailable) R.string.problem_occurred else R.string.check_connection))
                     viewState = viewState.copy(syncProgress = null)
                 }
             }
         }
     }
 
+    private fun showRefreshError() {
+        val message = if (networkConnection.isNetworkAvailable) R.string.failed_gain_access else R.string.check_connection
+        emitAction(showToastAction(resId = message))
+    }
+
     private suspend fun requestRefresh() {
         AppLog.d("Refresh requested")
-        if (!db.apps().hasGitHubApps() && authToken.checkToken(prefs.account?.toAndroidAccount()) is CheckTokenResult.Error) {
-            throw IllegalStateException("Play Store authorization required")
+        if (!db.apps().hasGitHubApps()) {
+            val result = authToken.checkToken(prefs.account?.toAndroidAccount())
+            if (result is CheckTokenResult.Error) {
+                if (result.error == CheckTokenError.NoAccount || result.error is CheckTokenError.RequiresInteraction) {
+                    viewState = viewState.copy(syncProgress = SyncProgress.PlayAccountRequired)
+                } else {
+                    showRefreshError()
+                }
+                return
+            }
         }
 
         packageStates.clear()

@@ -202,6 +202,7 @@ fun MainScreen(
             screenState = listState,
             listPagerFactory = listPagerFactory,
             onEvent = onListEvent,
+            onChooseAccount = { onMainEvent(MainViewEvent.ChooseAccount) },
             topBarContent = { subtitle, filterId ->
                 MainTopBar(
                     listState = listState,

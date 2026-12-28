@@ -23,14 +23,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.PlayRefreshDialog
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.model.Filters
+import com.anod.appwatcher.utils.SyncProgress
 
 @Composable
 fun WatchListScreen(
     screenState: WatchListSharedState,
     listPagerFactory: (filterId: Int, tag: Tag) -> WatchListPagerFactory,
     onEvent: (WatchListEvent) -> Unit,
+    onChooseAccount: () -> Unit,
     topBarContent: @Composable (subtitle: String?, filterId: Int) -> Unit,
 ) {
     var subtitle: String? by remember { mutableStateOf(null) }
@@ -103,6 +106,17 @@ fun WatchListScreen(
                 recentlyInstalledApps = screenState.recentlyInstalledApps
             )
         }
+    }
+
+    if (screenState.syncProgress == SyncProgress.PlayAccountRequired) {
+        val dismiss = { onEvent(WatchListEvent.UpdateSyncProgress(SyncProgress.Finished)) }
+        PlayRefreshDialog(
+            onChoose = {
+                dismiss()
+                onChooseAccount()
+            },
+            onDismiss = dismiss
+        )
     }
 
     val latestOnEvent by rememberUpdatedState(onEvent)

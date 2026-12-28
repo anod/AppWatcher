@@ -162,10 +162,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             is MainViewEvent.DrawerItemClick -> emitAction(MainViewAction.NavigateTo(event.id))
             is MainViewEvent.SetAccount -> {
                 when (event.result) {
-                    AccountSelectionResult.Canceled -> if (viewState.account == null) {
-                        showAccountErrorToast("")
-                    }
-
+                    AccountSelectionResult.Canceled -> Unit
                     is AccountSelectionResult.Error -> showAccountErrorToast(event.result.errorMessage)
                     is AccountSelectionResult.Success -> {
                         onAccountSelect(
@@ -229,18 +226,9 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
     }
 
     private fun onNotificationResult(enabled: Boolean) {
-        if (!enabled && prefs.notificationDisabledToastCount < 3) {
-            emitAction(showToastAction(
-                resId = R.string.notifications_not_enabled,
-                length = Toast.LENGTH_LONG
-            ))
-            prefs.notificationDisabledToastCount = prefs.notificationDisabledToastCount + 1
-        }
-        if (enabled) {
-            if (prefs.useAutoSync) {
-                viewModelScope.launch {
-                    scheduleRefresh()
-                }
+        viewModelScope.launch {
+            SyncScheduler(context).onNotificationResult(prefs, enabled) {
+                emitAction(showToastAction(resId = R.string.notifications_not_enabled, length = Toast.LENGTH_LONG))
             }
         }
     }
@@ -264,11 +252,8 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
                 if (collectReports) {
                     FirebaseCrashlytics.getInstance().setUserId(Hash.sha256(account.name).encoded)
                 }
-                if (!prefs.areNotificationsEnabled && prefs.updatesFrequency > 0) {
+                SyncScheduler(context).afterPlaySignIn(prefs) {
                     emitAction(MainViewAction.RequestNotificationPermission)
-                }
-                if (prefs.useAutoSync) {
-                    scheduleRefresh()
                 }
                 upgradeCheck()
             } catch (e: AuthTokenStartIntent) {

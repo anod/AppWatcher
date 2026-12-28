@@ -39,6 +39,10 @@ import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.PlayAccess
+import com.anod.appwatcher.accounts.PlayAccountEvent
+import com.anod.appwatcher.accounts.PlayListPrompt
+import com.anod.appwatcher.accounts.playAccountViewModel
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.compose.SearchTopBar
 import com.anod.appwatcher.navigation.SceneNavKey
@@ -60,6 +64,9 @@ fun WishListScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
         key = SceneNavKey.WishList.toString()
     )
     val screenState by viewModel.viewStates.collectAsState(initial = viewModel.viewState)
+    val account = playAccountViewModel()
+    val access by account.viewStates.collectAsState()
+    LaunchedEffect(account) { account.handleEvent(PlayAccountEvent.Check) }
     val theme by prefs.selectedThemeFlow.collectAsState()
     AppTheme(
         theme = theme,
@@ -67,6 +74,8 @@ fun WishListScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
     ) {
         WishListScreen(
             screenState = screenState,
+            access = access,
+            onAccountEvent = account::handleEvent,
             pagingDataFlow = viewModel.pagingData,
             onEvent = viewModel::handleEvent,
             viewActions = viewModel.viewActions,
@@ -77,8 +86,10 @@ fun WishListScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
 }
 
 @Composable
-fun WishListScreen(
+internal fun WishListScreen(
     screenState: WishListState,
+    access: PlayAccess,
+    onAccountEvent: (PlayAccountEvent) -> Unit,
     pagingDataFlow: Flow<PagingData<ListItem>>,
     onEvent: (WishListEvent) -> Unit,
     viewActions: Flow<ScreenCommonAction>,
@@ -116,10 +127,8 @@ fun WishListScreen(
                 .padding(paddingValues)
                 .fillMaxSize(),
         ) {
-            if (screenState.isError) {
-                RetryButton(onRetryClick = {
-                    onEvent(WishListEvent.RetryClick)
-                })
+            if (access != PlayAccess.Ready) {
+                PlayListPrompt(access, onAccountEvent, Modifier.align(Alignment.Center))
             } else {
                 val items = pagingDataFlow.collectAsLazyPagingItems()
                 when (items.loadState.refresh) {

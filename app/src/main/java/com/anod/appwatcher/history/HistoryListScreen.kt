@@ -39,6 +39,10 @@ import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.PlayAccess
+import com.anod.appwatcher.accounts.PlayAccountEvent
+import com.anod.appwatcher.accounts.PlayListPrompt
+import com.anod.appwatcher.accounts.playAccountViewModel
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.compose.SearchTopBar
 import com.anod.appwatcher.navigation.SceneNavKey
@@ -60,6 +64,9 @@ fun HistoryListScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigat
         key = SceneNavKey.PurchaseHistory.toString()
     )
     val screenState by viewModel.viewStates.collectAsState(initial = viewModel.viewState)
+    val account = playAccountViewModel()
+    val access by account.viewStates.collectAsState()
+    LaunchedEffect(account) { account.handleEvent(PlayAccountEvent.Check) }
     val theme by prefs.selectedThemeFlow.collectAsState()
     AppTheme(
         theme = theme,
@@ -67,6 +74,8 @@ fun HistoryListScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigat
     ) {
         HistoryListScreen(
             screenState = screenState,
+            access = access,
+            onAccountEvent = account::handleEvent,
             onEvent = viewModel::handleEvent,
             pagingDataFlow = viewModel.pagingData,
             viewActions = viewModel.viewActions,
@@ -77,8 +86,10 @@ fun HistoryListScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigat
 }
 
 @Composable
-fun HistoryListScreen(
+internal fun HistoryListScreen(
     screenState: HistoryListState,
+    access: PlayAccess,
+    onAccountEvent: (PlayAccountEvent) -> Unit,
     pagingDataFlow: Flow<PagingData<ListItem>>,
     onEvent: (HistoryListEvent) -> Unit,
     viewActions: Flow<ScreenCommonAction>,
@@ -116,6 +127,10 @@ fun HistoryListScreen(
                 .padding(paddingValues)
                 .fillMaxSize(),
         ) {
+            if (access != PlayAccess.Ready) {
+                PlayListPrompt(access, onAccountEvent, Modifier.align(Alignment.Center))
+                return@Box
+            }
             val items = pagingDataFlow.collectAsLazyPagingItems()
             when (items.loadState.refresh) {
                 is LoadState.Loading -> ListLoadProgress()
