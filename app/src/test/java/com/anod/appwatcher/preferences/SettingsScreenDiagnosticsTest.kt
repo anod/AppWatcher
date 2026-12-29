@@ -38,14 +38,14 @@ class SettingsScreenDiagnosticsTest {
     @Test
     fun renderingAndRecompositionNeverDispatchDiagnosticActionsButEachClickDispatchesOnce() {
         val events = mutableListOf<SettingsViewEvent>()
-        val state = mutableStateOf(SettingsViewState(items("Size: 0 B")))
+        val state = mutableStateOf(SettingsViewState(items("Size: 0 B"), isProgressVisible = false, areNotificationsEnabled = false, driveAccountRequest = null))
         compose.setContent {
             MaterialTheme {
                 SettingsScreen(screenState = state.value, onEvent = { events += it }, prefs = prefs)
             }
         }
         compose.waitForIdle()
-        state.value = SettingsViewState(items("Oldest (UTC): never\nSize: 2 KB"))
+        state.value = state.value.copy(items = items("Oldest (UTC): never\nSize: 2 KB"))
         compose.waitForIdle()
         assertTrue(events.toString(), events.isEmpty())
         compose.onNodeWithText("Oldest (UTC): never\nSize: 2 KB").assertIsDisplayed()

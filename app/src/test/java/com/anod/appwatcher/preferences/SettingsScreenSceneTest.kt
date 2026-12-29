@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -171,6 +172,34 @@ class SettingsScreenSceneTest {
 
     private fun notificationsBannerShown() =
         compose.onAllNodesWithText(app.getString(R.string.notifications_not_enabled)).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    @Config(shadows = [ShadowSupportedPlayServices::class])
+    fun restoringTheDrivePickerWaitsForItsOriginalResult() {
+        preferences.isDriveSyncEnabled = true
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            SettingsScreenScene(prefs = preferences, navigateBack = {}, navigateTo = {})
+        }
+        val title = app.getString(R.string.google_drive_choose_account)
+        tapRow(title)
+        val activity = Shadows.shadowOf(compose.activity)
+        awaitUntil("the Drive account chooser") { activity.peekNextStartedActivityForResult() != null }
+        val picker = checkNotNull(activity.nextStartedActivityForResult)
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertNull("Restoration launched a second picker", activity.peekNextStartedActivityForResult())
+        scrollTo(title)
+        compose.onNodeWithText(title).assertIsNotEnabled()
+        activity.receiveResult(picker.intent, Activity.RESULT_CANCELED, null)
+        compose.waitForIdle()
+
+        scrollTo(title)
+        compose.onNodeWithText(title).assertIsEnabled()
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertNull(preferences.driveAccount)
+    }
 
     @Test
     fun backArrowLeavesTheScreen() {

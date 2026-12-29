@@ -1,5 +1,6 @@
 package com.anod.appwatcher.backup.gdrive
 
+import android.accounts.Account
 import android.app.PendingIntent
 import android.content.Intent
 import androidx.core.app.NotificationCompat
@@ -15,6 +16,12 @@ import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.notification.NotificationManager
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 
 /** Drive failures caused by the user's Drive storage or device accounts; retrying cannot fix them. */
 internal enum class DriveSyncProblem(val key: String) {
@@ -41,6 +48,8 @@ internal enum class DriveSyncProblem(val key: String) {
     }
 }
 
+internal data class DriveSyncSession(val account: Account, val generation: Int, val lastSyncTime: Long)
+
 /** Notifies about a Drive user problem once instead of reporting it as an error on every retry. */
 class DriveSyncProblems(
     private val context: ApplicationContext,
@@ -49,7 +58,9 @@ class DriveSyncProblems(
 ) {
     // UpdateCheck and UploadService can fail or succeed concurrently; keep each preference + notification update atomic.
     private val lock = Any()
-    private var accountGeneration = 0
+    private var accountGeneration by preferences::driveAccountGeneration
+    private val transfers = mutableSetOf<Job>()
+    private class SessionEnded : CancellationException("Drive account session ended")
 
     /** Returns false when [error] is not a known user problem and should be reported as usual. */
     fun handle(error: Throwable, tag: String, generation: Int): Boolean {
@@ -62,50 +73,96 @@ class DriveSyncProblems(
             AppLog.w("Google Drive backup paused: ${problem.key}", tag)
             if (problem == DriveSyncProblem.AccountNotPresent) {
                 preferences.isDriveAccountSignInRequired = true
+                cancelTransfers()
             }
             notifyProblem(if (preferences.isDriveAccountSignInRequired) DriveSyncProblem.AccountNotPresent else problem)
         }
         return true
     }
 
-    fun syncGeneration(tag: String): Int? = synchronized(lock) {
+    internal fun syncSession(tag: String): DriveSyncSession? = synchronized(lock) {
         if (!preferences.isDriveSyncEnabled) {
             return@synchronized null
         }
-        if (preferences.isDriveAccountSignInRequired) {
+        val account = preferences.driveAccount
+        if (account == null || preferences.isDriveAccountSignInRequired) {
             AppLog.w("Google Drive backup paused: account selection required", tag)
             notifyProblem(DriveSyncProblem.AccountNotPresent)
             return@synchronized null
         }
-        accountGeneration
+        DriveSyncSession(account, accountGeneration, preferences.lastDriveSyncTime)
     }
 
-    fun syncSucceeded(generation: Int) {
-        synchronized(lock) {
-            if (generation == accountGeneration && !preferences.isDriveAccountSignInRequired) {
-                preferences.lastDriveSyncTime = System.currentTimeMillis()
-                clear()
+    // Cancel just the Drive child, not the update check or other work that owns it.
+    internal suspend fun runSync(session: DriveSyncSession, transfer: suspend (Account) -> Unit): Boolean = try {
+        coroutineScope {
+            val job = coroutineContext.job
+            synchronized(lock) {
+                if (!isSessionActive(session.generation)) return@coroutineScope false
+                transfers += job
+            }
+            try {
+                transfer(session.account)
+                ensureActive()
+                syncSucceeded(session.generation)
+            } finally {
+                synchronized(lock) { transfers -= job }
             }
         }
+    } catch (_: SessionEnded) {
+        currentCoroutineContext().ensureActive()
+        false
     }
 
-    fun canRequestAuthorization(generation: Int): Boolean = synchronized(lock) {
+    private fun cancelTransfers() {
+        transfers.toList().forEach { it.cancel(SessionEnded()) }
+    }
+
+    private fun nextGeneration(): Int {
+        val generation = ++accountGeneration
+        cancelTransfers()
+        return generation
+    }
+
+    fun syncSucceeded(generation: Int): Boolean = synchronized(lock) {
+        if (!isSessionActive(generation)) return@synchronized false
+        preferences.lastDriveSyncTime = System.currentTimeMillis()
+        clear()
+        true
+    }
+
+    fun isCurrentSelection(request: Int): Boolean = synchronized(lock) { request == accountGeneration }
+
+    fun isSessionActive(generation: Int): Boolean = synchronized(lock) {
         generation == accountGeneration && preferences.isDriveSyncEnabled && !preferences.isDriveAccountSignInRequired
     }
 
     fun notifySignInRequired(generation: Int) {
         synchronized(lock) {
-            if (canRequestAuthorization(generation)) notifyProblem(DriveSyncProblem.SignInRequired)
+            if (isSessionActive(generation)) notifyProblem(DriveSyncProblem.SignInRequired)
         }
     }
 
-    fun accountSelected() {
+    fun beginAccountSelection(): Int = synchronized(lock) { nextGeneration() }
+
+    fun accountSelected(generation: Int, account: Account): Boolean = synchronized(lock) {
+        if (generation != accountGeneration) return@synchronized false
+        nextGeneration()
+        if (preferences.isDriveAccountSignInRequired || preferences.driveAccount != account) {
+            preferences.lastDriveSyncTime = -1L
+        }
+        preferences.driveAccount = account
+        preferences.isDriveAccountSignInRequired = false
+        preferences.isDriveSyncEnabled = true
+        clear()
+        true
+    }
+
+    fun disable() {
         synchronized(lock) {
-            accountGeneration++
-            if (preferences.isDriveAccountSignInRequired) {
-                preferences.lastDriveSyncTime = -1L
-                preferences.isDriveAccountSignInRequired = false
-            }
+            nextGeneration()
+            preferences.isDriveSyncEnabled = false
+            preferences.driveAccount = null
             clear()
         }
     }

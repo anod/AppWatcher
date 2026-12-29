@@ -2,6 +2,8 @@ package com.anod.appwatcher.backup
 
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.database.entities.PackageRowPair
 import info.anodsplace.framework.json.JsonWriter
 import java.io.IOException
 import java.io.Writer
@@ -18,8 +20,9 @@ typealias TagId = Int
 
 class DbJsonWriter {
 
+    /** Returns only the app deletion markers serialized into this snapshot. */
     @Throws(IOException::class)
-    suspend fun write(file: Writer, db: AppsDatabase) = withContext(Dispatchers.IO) {
+    suspend fun write(file: Writer, db: AppsDatabase): List<PackageRowPair> = withContext(Dispatchers.IO) {
         val writer = JsonWriter(file)
         writer.beginObject()
 
@@ -32,17 +35,20 @@ class DbJsonWriter {
             appsTags[it.appId]!!.add(it.tagId)
         }
 
-        val appsCursor = AppListTable.Queries.load(true, db.apps())
         val appList = writer.name("apps")
         appList.beginArray()
-        appsCursor.forEach { appInfo ->
-            val appTags = appsTags[appInfo.appId]?.mapNotNull {
-                tags[it]
-            } ?: listOf()
-            AppJsonObject(appInfo, appTags, appList)
+        val deletedApps = buildList {
+            AppListTable.Queries.load(true, db.apps()).use { apps ->
+                apps.forEach { app ->
+                    val appTags = appsTags[app.appId]?.mapNotNull { tags[it] }.orEmpty()
+                    AppJsonObject.write(app, appTags, appList)
+                    if (app.status == App.STATUS_DELETED) {
+                        add(PackageRowPair(app.rowId, app.packageName))
+                    }
+                }
+            }
         }
         appList.endArray()
-        appsCursor.close()
 
         val tagList = writer.name("tags")
         tagList.beginArray()
@@ -51,5 +57,6 @@ class DbJsonWriter {
 
         writer.endObject()
         writer.close()
+        deletedApps
     }
 }

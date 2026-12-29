@@ -1,7 +1,9 @@
 package com.anod.appwatcher.backup.gdrive
 
+import android.accounts.Account
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -36,6 +38,8 @@ class UploadServiceContentObserverTest {
     @Before
     fun setUp() {
         WorkManagerTestInitHelper.initializeTestWorkManager(app)
+        preferences.driveAccount = Account("backup@example.invalid", "com.google")
+        preferences.lastDriveSyncTime = 123L
     }
 
     @After
@@ -46,12 +50,36 @@ class UploadServiceContentObserverTest {
     private fun uploads(): List<WorkInfo> = WorkManager.getInstance(app).getWorkInfosForUniqueWork("GDriveUpload").get()
 
     @Test
-    fun watchListChangesAreNotUploadedWhileDriveSyncIsOff() {
+    fun watchListChangesAndLateFollowUpsAreNotUploadedWhileDriveSyncIsOff() {
         preferences.isDriveSyncEnabled = false
 
         observer.onInvalidated(setOf(AppListTable.TABLE))
+        observer.schedule(ExistingWorkPolicy.APPEND_OR_REPLACE)
 
         assertTrue(uploads().isEmpty())
+    }
+
+    @Test
+    fun changesWhilePausedDoNotEnqueueWorkers() {
+        preferences.isDriveSyncEnabled = true
+        preferences.isDriveAccountSignInRequired = true
+        observer.onInvalidated(setOf(AppListTable.TABLE))
+        preferences.driveAccount = null
+        preferences.isDriveAccountSignInRequired = false
+        observer.onInvalidated(setOf(AppListTable.TABLE))
+        assertTrue(uploads().isEmpty())
+    }
+
+    @Test
+    fun incomingRowsCannotReplaceTheFirstMergeWorker() {
+        preferences.isDriveSyncEnabled = true
+        preferences.lastDriveSyncTime = -1L
+        observer.onInvalidated(setOf(AppListTable.TABLE))
+        val first = uploads().single()
+
+        observer.onInvalidated(setOf(AppListTable.TABLE))
+
+        assertEquals(first.id, uploads().single().id)
     }
 
     @Test

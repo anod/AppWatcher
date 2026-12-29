@@ -128,8 +128,7 @@ fun UserLogMessageItem(position: Int, size: Int, message: Message) {
 private fun UserLogScreenPreview() {
     UserLogScreen(
         screenState = UserLogState(
-            messages =
-            """
+            messages = """
 10-05 22:43:10.892 V/DeviceStatisticsService( 2919): chargerType=1 batteryLevel=100 totalBatteryCapacity=4654800
 10-05 22:43:10.893 D/DeviceInfoHidlClient( 2919): isRadioOn()=true
 10-05 22:43:10.893 I/DeviceInfoHidlClient( 2919): isPowerInfoNeverSent=false batteryLevel=100 batteryLevelIndex=3 chargingMode=1 totalCapacity=4654800 powerSaveMode=false

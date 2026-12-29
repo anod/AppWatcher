@@ -348,7 +348,8 @@ class WatchListStateViewModel(
                     1 -> emitAction(
                         ScreenCommonAction.NavigateTo(
                             SceneNavKey.Search(SearchInput.Edit(""))
-                        ))
+                        )
+                    )
 
                     2 -> emitAction(ScreenCommonAction.NavigateTo(SceneNavKey.Installed(importMode = true)))
                     3 -> emitAction(startActivityAction(
@@ -361,7 +362,8 @@ class WatchListStateViewModel(
                     SectionHeader.RecentlyInstalled -> emitAction(
                         ScreenCommonAction.NavigateTo(
                             SceneNavKey.Installed(importMode = false)
-                        ))
+                        )
+                    )
                     else -> { }
                 }
             }

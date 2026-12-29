@@ -24,14 +24,15 @@ class DbJsonReader {
         suspend fun onFinish(appsRead: Int, tagsRead: Int)
     }
 
+    // Keep streaming callbacks on the caller's Room transaction thread.
     @Throws(IOException::class)
-    suspend fun read(reader: Reader, listener: OnReadListener) = withContext(Dispatchers.IO) {
+    internal suspend fun read(reader: Reader, listener: OnReadListener) {
         val jsonReader = JsonReader(reader)
 
         if (jsonReader.peek() == JsonToken.BEGIN_ARRAY) {
             readApps(jsonReader, listener)
             reader.close()
-            return@withContext
+            return
         }
 
         jsonReader.beginObject()

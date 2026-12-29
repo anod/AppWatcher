@@ -213,7 +213,12 @@ class DiagnosticRecorderTest {
         recorder.setEnabled(true)
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val blocker = async { recorder.operation { started.complete(Unit); release.await() } }
+        val blocker = async {
+            recorder.operation {
+                started.complete(Unit)
+                release.await()
+            }
+        }
         started.await()
         repeat(1000) { AppLog.i("queued $it") }
         release.complete(Unit)
@@ -236,7 +241,12 @@ class DiagnosticRecorderTest {
         recorder.setEnabled(true)
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val blocker = async { recorder.operation { started.complete(Unit); release.await() } }
+        val blocker = async {
+            recorder.operation {
+                started.complete(Unit)
+                release.await()
+            }
+        }
         started.await()
         AppLog.i("discard on disable")
         val disable = async(start = CoroutineStart.UNDISPATCHED) { recorder.setEnabled(false) }
@@ -255,7 +265,12 @@ class DiagnosticRecorderTest {
         recorder.setEnabled(true)
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val blocker = async { recorder.operation { started.complete(Unit); release.await() } }
+        val blocker = async {
+            recorder.operation {
+                started.complete(Unit)
+                release.await()
+            }
+        }
         started.await()
         AppLog.i("old account line")
         prefs.account = account("other-account")
@@ -275,7 +290,12 @@ class DiagnosticRecorderTest {
         recorder.refresh()
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
-        val blocker = async { recorder.operation { started.complete(Unit); release.await() } }
+        val blocker = async {
+            recorder.operation {
+                started.complete(Unit)
+                release.await()
+            }
+        }
         started.await()
         AppLog.i("discard on disable")
         val disable = async(start = CoroutineStart.UNDISPATCHED) { recorder.setEnabled(false) }
@@ -379,7 +399,14 @@ class DiagnosticRecorderTest {
     fun writerCancellationCompletesRunningAndQueuedCallers() = runBlocking {
         val recorder = recorder()
         val started = CompletableDeferred<Unit>()
-        val running = async { runCatching { recorder.operation { started.complete(Unit); awaitCancellation() } } }
+        val running = async {
+            runCatching {
+                recorder.operation {
+                    started.complete(Unit)
+                    awaitCancellation()
+                }
+            }
+        }
         started.await()
         val queued = async { runCatching { recorder.refresh() } }
         job.cancelAndJoin()

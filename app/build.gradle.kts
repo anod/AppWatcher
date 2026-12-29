@@ -55,8 +55,8 @@ android {
         applicationId = "com.anod.appwatcher"
         minSdk = 31
         targetSdk = 36
-        versionCode = 17204
-        versionName = "1.7.2"
+        versionCode = 18000
+        versionName = "1.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DIAGNOSTIC_ACCOUNT_HASHES", "\"$diagnosticAccountHashes\"")
     }
@@ -137,6 +137,11 @@ android {
     namespace = "com.anod.appwatcher"
 }
 
+ktlint {
+    // Compose Rules 0.7 uses the ktlint 2 service provider, not the plugin's default 1.x engine.
+    version.set(libs.versions.ktlint.cli)
+}
+
 dependencies {
     constraints {
         // A Compose BOM constraint does not outrank a hard transitive requirement. Keep
@@ -194,7 +199,7 @@ dependencies {
 
     implementation(libs.google.api.client)
     implementation(libs.google.api.client.android)
-    implementation("com.google.apis:google-api-services-drive:v3-rev20260916-2.0.0") {
+    implementation("com.google.apis:google-api-services-drive:v3-rev20261011-2.0.0") {
         exclude(group = "org.apache.httpcomponents")
         exclude(group = "commons-logging")
     }
@@ -219,6 +224,7 @@ dependencies {
     // Kotlin
     implementation(libs.coroutines.core)
     implementation(libs.coroutines.android)
+    implementation(libs.coroutines.play.services)
     implementation(libs.kotlinx.collections.immutable)
 
     testImplementation(libs.junit)

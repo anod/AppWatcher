@@ -40,8 +40,7 @@ import info.anodsplace.framework.content.onScreenCommonAction
 @Composable
 fun TagWatchListScreenScene(tag: Tag, navigateBack: () -> Unit, navigateTo: (NavKey) -> Unit) {
     val viewModel: WatchListStateViewModel = viewModel(
-        factory =
-        WatchListStateViewModel.Factory(
+        factory = WatchListStateViewModel.Factory(
             defaultFilterId = Filters.ALL,
             initialTag = tag,
             tagFilter = if (tag.isEmpty) WatchListTagFilter.Untagged else WatchListTagFilter.Tag(tag.id),

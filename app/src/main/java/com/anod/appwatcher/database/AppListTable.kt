@@ -143,8 +143,11 @@ interface AppListTable {
     )
     suspend fun count(includeDeleted: Boolean): Int
 
-    @Query("DELETE FROM $TABLE WHERE ${Columns.STATUS} == ${App.STATUS_DELETED}")
-    suspend fun cleanDeleted(): Int
+    @Query(
+        "DELETE FROM $TABLE WHERE ${BaseColumns._ID} = :rowId AND ${Columns.PACKAGE_NAME} = :packageName " +
+            "AND ${Columns.STATUS} = ${App.STATUS_DELETED}"
+    )
+    suspend fun cleanDeleted(rowId: Int, packageName: String): Int
 
     @Query("DELETE FROM $TABLE")
     suspend fun delete()

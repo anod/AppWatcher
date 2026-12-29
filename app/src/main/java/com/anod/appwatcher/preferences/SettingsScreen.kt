@@ -28,8 +28,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,12 +42,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.anod.appwatcher.R
 import com.anod.appwatcher.backup.DbBackupManager
 import com.anod.appwatcher.backup.ExportBackupTask
 import com.anod.appwatcher.backup.ImportBackupTask
+import com.anod.appwatcher.backup.gdrive.DriveAccountPicker
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
@@ -64,7 +70,7 @@ import org.koin.java.KoinJavaComponent
 
 @Composable
 fun SettingsScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (NavKey) -> Unit) {
-    val viewModel: SettingsViewModel = viewModel()
+    val viewModel = viewModel { SettingsViewModel(createSavedStateHandle()) }
     val screenState by viewModel.viewStates.collectAsState(initial = viewModel.viewState)
     val context = LocalContext.current
     val currentNavigateBack by rememberUpdatedState(navigateBack)
@@ -76,8 +82,16 @@ fun SettingsScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
             viewModel.handleEvent(SettingsViewEvent.ShowAppSettings)
         }
     }
+    screenState.driveAccountRequest?.let { request ->
+        key(request) {
+            DriveAccountPicker { result -> viewModel.handleEvent(SettingsViewEvent.GDriveAccountResult(request, result)) }
+        }
+    }
+    var authorizationGeneration by rememberSaveable { mutableStateOf<Int?>(null) }
     val gDriveErrorIntentRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        viewModel.handleEvent(SettingsViewEvent.GDriveActivityResult(it))
+        val generation = authorizationGeneration ?: return@rememberLauncherForActivityResult
+        authorizationGeneration = null
+        viewModel.handleEvent(SettingsViewEvent.GDriveAuthorizationResult(generation, it.resultCode))
     }
     val theme by prefs.selectedThemeFlow.collectAsState()
     AppTheme(
@@ -89,12 +103,13 @@ fun SettingsScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
             onEvent = viewModel::handleEvent
         )
     }
-    LaunchedEffect(true) {
+    LaunchedEffect(viewModel) {
         viewModel.viewActions.collect { action ->
             when (action) {
                 is SettingsViewAction.ExportResult -> onExportResult(action.result, context)
                 is SettingsViewAction.ImportResult -> onImportResult(action.result, context)
                 is SettingsViewAction.GDriveErrorIntent -> if (viewModel.canLaunchDriveIntent(action)) {
+                    authorizationGeneration = action.generation
                     gDriveErrorIntentRequest.launch(action.intent)
                 }
                 SettingsViewAction.RequestNotificationPermission -> {
@@ -453,7 +468,8 @@ private fun PreferencesScreenPreview() {
                 screenState = SettingsViewState(
                     items = items,
                     areNotificationsEnabled = false,
-                    isProgressVisible = true
+                    isProgressVisible = true,
+                    driveAccountRequest = null
                 ),
                 onEvent = { },
                 prefs = Preferences(context, info.anodsplace.notification.NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet()))

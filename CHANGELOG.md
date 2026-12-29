@@ -1,6 +1,16 @@
 App Watcher Changelog
 =====================
 
+1.8.0 (build 18000) Dec 29, 2026
+
+ * Track releases and prereleases from public GitHub repositories without a Google account
+ * Import GitHub repositories from Obtainium links and exports
+ * Keep checking GitHub for updates when Google Play needs you to sign in again
+ * Update Google Drive sign-in. Choose your backup account once in Settings to resume sync after upgrading
+ * Merge existing Drive backups before uploading changes after reconnecting
+ * Warn when Google Drive is full or the backup account is unavailable
+ * Fix a crash when selecting changelog text with a mouse or trackpad
+
 1.7.2 Sep 30, 2026
 
  * Apply theme changes immediately without restarting the app

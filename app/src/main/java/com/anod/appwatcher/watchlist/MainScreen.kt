@@ -5,12 +5,14 @@ import android.content.Context
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -228,6 +230,20 @@ fun MainScreen(
         EditTagDialog(
             tag = Tag.empty,
             onDismissRequest = { onMainEvent(MainViewEvent.AddNewTagDialog(show = false)) }
+        )
+    } else if (mainState.showDriveBackupPrompt) {
+        val dismiss = { onMainEvent(MainViewEvent.DriveBackupPromptResult(openSettings = false)) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            text = { Text(stringResource(R.string.google_drive_account_required)) },
+            confirmButton = {
+                TextButton(onClick = { onMainEvent(MainViewEvent.DriveBackupPromptResult(openSettings = true)) }) {
+                    Text(stringResource(R.string.action_settings))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel)) }
+            }
         )
     }
 }

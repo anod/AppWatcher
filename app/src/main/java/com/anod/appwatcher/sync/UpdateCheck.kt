@@ -1,6 +1,5 @@
 package com.anod.appwatcher.sync
 
-import android.accounts.Account
 import android.content.ContentValues
 import android.content.Intent
 import android.os.Build
@@ -18,7 +17,6 @@ import com.anod.appwatcher.accounts.DeviceRegistrationException
 import com.anod.appwatcher.accounts.DeviceRegistrationNotification
 import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
-import com.anod.appwatcher.backup.gdrive.GDriveSilentSignIn
 import com.anod.appwatcher.backup.gdrive.GDriveSync
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppSyncUpdate
@@ -69,7 +67,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -592,7 +589,7 @@ class UpdateCheck internal constructor(
         }
         if (preferences.isDriveSyncEnabled) {
             AppLog.d("DriveSyncEnabled = true")
-            performGDriveSync(preferences, now)
+            performGDriveSync(now)
         } else {
             AppLog.d("DriveSyncEnabled = false, skipping...")
         }
@@ -892,30 +889,25 @@ class UpdateCheck internal constructor(
         }
     }
 
-    private suspend fun performGDriveSync(pref: Preferences, now: Long) {
-        val generation = driveSyncProblems.syncGeneration("UpdateCheck") ?: return
-        val driveSyncTime = pref.lastDriveSyncTime
-        if (driveSyncTime == (-1).toLong() || now > DateUtils.DAY_IN_MILLIS + driveSyncTime) {
+    private suspend fun performGDriveSync(now: Long) {
+        val session = driveSyncProblems.syncSession("UpdateCheck") ?: return
+        if (session.lastSyncTime == -1L || now > DateUtils.DAY_IN_MILLIS + session.lastSyncTime) {
             AppLog.d("DriveSync perform sync")
-            val signIn = GDriveSilentSignIn(context)
 
             try {
                 AppLog.i("Perform Google Drive sync", "UpdateCheck")
-                val completed = syncGDriveWithin(
-                    DRIVE_SYNC_TIMEOUT_MILLIS,
-                    signIn = { signIn.signInLocked { driveSyncProblems.notifySignInRequired(generation) } }
-                ) { googleAccount ->
-                    koin.get<GDriveSync> { parametersOf(googleAccount) }.doSync()
+                val completed = syncGDriveWithin(DRIVE_SYNC_TIMEOUT_MILLIS) {
+                    driveSyncProblems.runSync(session) { account ->
+                        koin.get<GDriveSync> { parametersOf(account) }.doSync()
+                    }
                 }
-                if (completed) {
-                    driveSyncProblems.syncSucceeded(generation)
-                } else {
+                if (!completed) {
                     AppLog.e("Perform Google Drive sync timed out after ${DRIVE_SYNC_TIMEOUT_MILLIS}ms", "UpdateCheck")
                 }
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
-                    AppLog.e("Perform Google Drive sync exception: Requires interactive sign in: '${e.message}'", "UpdateCheck")
-                } else if (!driveSyncProblems.handle(e, "UpdateCheck", generation)) {
+                    driveSyncProblems.notifySignInRequired(session.generation)
+                } else if (!driveSyncProblems.handle(e, "UpdateCheck", session.generation)) {
                     AppLog.e("Perform Google Drive sync exception: ${e.message}", "UpdateCheck", e)
                 }
             }
@@ -1149,17 +1141,9 @@ internal fun reconcileUnavailableUpdate(
     return UnavailableUpdateAction.SUPPRESS
 }
 
-/**
- * Signs in to Google Drive and syncs within [timeoutMillis], returning false on timeout. Cancellation
- * interrupts the blocking silent sign-in and Drive transfers, so a stalled step can't hold the caller.
- */
-internal suspend fun syncGDriveWithin(
-    timeoutMillis: Long,
-    signIn: () -> Account,
-    sync: suspend (Account) -> Unit
-): Boolean = withTimeoutOrNull(timeoutMillis) {
-    sync(runInterruptible(Dispatchers.IO, signIn))
-} != null
+/** The Drive HTTP client obtains credentials inside the same deadline as the transfers. */
+internal suspend fun syncGDriveWithin(timeoutMillis: Long, sync: suspend () -> Unit): Boolean =
+    withTimeoutOrNull(timeoutMillis) { sync() } != null
 
 internal suspend fun <T, R> fetchAllChunks(
     chunks: List<T>,

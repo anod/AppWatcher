@@ -1,9 +1,8 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
-import android.text.format.Formatter
+import androidx.room.withTransaction
 import com.anod.appwatcher.backup.DbJsonReader
-import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppTagsTable
 import com.anod.appwatcher.database.AppsDatabase
@@ -12,10 +11,14 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
 import com.google.android.gms.auth.UserRecoverableAuthException
 import info.anodsplace.applog.AppLog
+import info.anodsplace.framework.json.MalformedJsonException
 import java.io.BufferedReader
+import java.io.EOFException
 import java.io.Reader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,10 +32,12 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
     class SyncError(val error: UserRecoverableAuthException?, cause: Exception) : Exception(cause.message, cause)
 
-    suspend fun doSync() = withContext(Dispatchers.IO) {
+    suspend fun doSync() = doSync { }
+
+    internal suspend fun doSync(beforeSnapshot: () -> Unit) = withContext(Dispatchers.IO) {
         try {
             sLock.withLock {
-                return@withContext doSyncLocked(database)
+                return@withContext doSyncLocked(database, beforeSnapshot)
             }
         } catch (e: CancellationException) {
             throw e
@@ -42,7 +47,7 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
         }
     }
 
-    private suspend fun doSyncLocked(db: AppsDatabase) = withContext(Dispatchers.IO) {
+    private suspend fun doSyncLocked(db: AppsDatabase, beforeSnapshot: () -> Unit) = withContext(Dispatchers.IO) {
         AppLog.i("Sync to remote " + AppListFile.fileName, "GDriveSync")
         val driveClient = DriveService(createCredentials(context.actual, googleAccount), "AppWatcher")
         val file = DriveIdFile(AppListFile, driveClient, context.actual)
@@ -52,42 +57,28 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
         if (driveId != null) {
             AppLog.i("Read remote items", "GDriveSync")
-            insertRemoteItems(file, db)
-        }
-
-        if (driveId == null) {
-            if (db.apps().count(false) == 0) {
-                AppLog.i("No apps to back up", "GDriveSync")
-                return@withContext
+            file.read(driveId) { reader ->
+                try {
+                    insertRemoteItems(reader, db)
+                } catch (e: EOFException) {
+                    // The download is complete. EOF in the staged JSON is not a transport failure.
+                    throw MalformedJsonException("Incomplete Drive backup").initCause(e)
+                }
             }
-            file.create()
         }
 
-        val deletedTagIds = db.tags().loadDeletedIds()
-        val bytes = file.write(DbJsonWriter(), db)
-        AppLog.i("Uploaded ${Formatter.formatShortFileSize(context.actual, bytes)}", "GDriveSync")
-
-        AppLog.d("Clean locally deleted apps and tags")
-        val numRows = db.apps().cleanDeleted()
-        val numTags = db.appTags().clean()
-        AppTagsTable.Queries.clean(db)
-        val numDeletedTags = if (deletedTagIds.isNotEmpty()) {
-            db.tags().cleanDeleted(deletedTagIds)
-        } else {
-            0
+        beforeSnapshot()
+        if (driveId == null && db.apps().count(false) == 0 && db.tags().loadIds().isEmpty()) {
+            AppLog.i("No apps or tags to back up", "GDriveSync")
+            return@withContext
         }
-        AppLog.i("Cleaned $numRows locally deleted apps, $numTags tags, $numDeletedTags deleted tag records", "GDriveSync")
-    }
 
-    @Throws(Exception::class)
-    private suspend fun insertRemoteItems(file: DriveIdFile, db: AppsDatabase) {
-        file.read {
-            insertRemoteItems(it, db)
-        }
+        file.uploadAndClean(driveId, db, context, "GDriveSync")
     }
 
     companion object {
-        internal suspend fun insertRemoteItems(reader: Reader, db: AppsDatabase) = withContext(Dispatchers.IO) {
+        // Only the staged file is read here. Cancellation rolls back the whole import, not just the last row.
+        internal suspend fun insertRemoteItems(reader: Reader, db: AppsDatabase) = db.withTransaction {
             // Add missing remote entries
             val driveBufferedReader = BufferedReader(reader)
             val jsonReader = DbJsonReader()
@@ -101,15 +92,13 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
             jsonReader.read(driveBufferedReader, object : DbJsonReader.OnReadListener {
                 override suspend fun onAppRead(app: App, tags: List<String>) {
+                    currentCoroutineContext().ensureActive()
                     AppLog.d("[GDrive] Read app: " + app.packageName)
                     if (!currentIds.containsKey(app.packageName)) {
-                        AppListTable.Queries.insert(app, db)
+                        AppListTable.Queries.insertInTransaction(app, db)
                     }
                     tags.forEach {
-                        if (tagApps[it] == null) {
-                            tagApps[it] = mutableListOf()
-                        }
-                        tagApps[it]!!.add(app.appId)
+                        tagApps.getOrPut(it) { mutableListOf() }.add(app.appId)
                     }
                 }
 
@@ -136,6 +125,7 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
                     }
                 }
             })
+            currentCoroutineContext().ensureActive()
         }
 
         /**

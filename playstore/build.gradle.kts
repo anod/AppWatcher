@@ -7,7 +7,7 @@ plugins {
 }
 
 kotlin {
-    androidLibrary {
+    android {
         namespace = "info.anodsplace.playstore"
         compileSdk = 37
         minSdk = 31
@@ -28,7 +28,7 @@ kotlin {
             kotlin.srcDir("src/androidMain/java")
             dependencies {
                 implementation(files("libs/keyczar-0.71g-090613.jar"))
-                api("com.google.protobuf:protobuf-javalite:4.36.2")
+                api("com.google.protobuf:protobuf-javalite:4.37.1")
                 implementation(libs.okhttp)
 
                 implementation(project(":lib:applog"))
