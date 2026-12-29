@@ -3,7 +3,9 @@ package com.anod.appwatcher
 import android.app.Notification
 import android.app.NotificationManager
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -74,6 +76,24 @@ class SettingsUiTest {
     fun openSettings() {
         support.awaitAppReady()
         robot.open()
+    }
+
+    @Test
+    fun pausedDriveBackupOpensSettingsOnceWithoutSelectingAnAccount() {
+        // The startup rule has removed device-specific identity, as on a legacy upgrade.
+        prefs.isDriveSyncEnabled = true
+        support.returnToWatchList()
+        val message = context.getString(R.string.google_drive_account_required)
+        support.waitForText(message)
+        compose.onNode(hasText(context.getString(R.string.action_settings)) and hasAnyAncestor(isDialog())).performClick()
+
+        val title = context.getString(R.string.google_drive_choose_account)
+        robot.scrollTo(title)
+        compose.onNode(hasText(title)).assertIsDisplayed()
+        support.returnToWatchList()
+
+        compose.onNode(hasText(message) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        assertTrue(prefs.isDriveAccountSignInRequired)
     }
 
     @Test

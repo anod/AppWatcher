@@ -8,8 +8,10 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation3.runtime.NavKey
+import androidx.work.ExistingWorkPolicy
 import androidx.work.Operation
 import com.anod.appwatcher.R
 import com.anod.appwatcher.backup.ExportBackupTask
@@ -27,6 +29,7 @@ import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.sync.UpdatedApp
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.prefs
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
 import info.anodsplace.applog.AppLog
 import info.anodsplace.compose.PreferenceItem
@@ -100,7 +103,10 @@ private fun showToastAction(@StringRes resId: Int = 0, text: String = "", length
     length = length
 )
 
-class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent, SettingsViewAction>(), KoinComponent {
+private const val DRIVE_ACCOUNT_REQUEST = "driveAccountRequest"
+
+class SettingsViewModel(private val savedState: SavedStateHandle) :
+    BaseFlowViewModel<SettingsViewState, SettingsViewEvent, SettingsViewAction>(), KoinComponent {
     private val application: Application by inject()
     private val playServices: GooglePlayServices = GooglePlayServices(application)
     private val appScope: CoroutineScope by inject()
@@ -110,11 +116,12 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     private val driveSyncProblems: DriveSyncProblems by inject()
 
     init {
+        val request = savedState.get<Int>(DRIVE_ACCOUNT_REQUEST)?.takeIf(driveSyncProblems::isCurrentSelection)
         viewState = SettingsViewState(
-            items = preferenceItems(prefs, false, playServices, application, diagnostics.state.value),
-            isProgressVisible = false,
+            items = preferenceItems(prefs, request != null, playServices, application, diagnostics.state.value),
+            isProgressVisible = request != null,
             areNotificationsEnabled = notificationManager.areNotificationsEnabled,
-            driveAccountRequest = null
+            driveAccountRequest = request
         )
         viewModelScope.launch {
             try {
@@ -240,10 +247,15 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
     private fun gDriveSyncToggle(checked: Boolean) {
         if (checked && viewState.driveAccountRequest != null) return
         if (!checked) driveSyncProblems.disable()
+        updateDriveRequest(if (checked) driveSyncProblems.beginAccountSelection() else null)
+    }
+
+    private fun updateDriveRequest(request: Int?) {
+        savedState[DRIVE_ACCOUNT_REQUEST] = request
         viewState = viewState.copy(
-            driveAccountRequest = if (checked) driveSyncProblems.beginAccountSelection() else null,
-            isProgressVisible = checked,
-            items = preferenceItems(prefs, inProgress = checked, playServices, application, diagnostics.state.value)
+            driveAccountRequest = request,
+            isProgressVisible = request != null,
+            items = preferenceItems(prefs, request != null, playServices, application, diagnostics.state.value)
         )
     }
 
@@ -258,19 +270,21 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
                 val invalidationTracker = get<AppsDatabase>().invalidationTracker
                 invalidationTracker.removeObserver(observer)
                 invalidationTracker.addObserver(observer)
+                observer.schedule(ExistingWorkPolicy.REPLACE)
                 emitAction(showToastAction(resId = R.string.gdrive_connected))
             }
             is DriveSignInResult.Failed -> {
                 AppLog.w("Google Drive sign-in failed: status=${result.code}", "SettingsViewModel")
-                emitAction(showToastAction(resId = R.string.no_gdrive_account))
+                val message = when (result.code) {
+                    CommonStatusCodes.INVALID_ACCOUNT -> R.string.no_gdrive_account
+                    CommonStatusCodes.NETWORK_ERROR -> R.string.check_connection
+                    else -> R.string.google_drive_sync_failed
+                }
+                emitAction(showToastAction(resId = message))
             }
             DriveSignInResult.Canceled -> Unit
         }
-        viewState = viewState.copy(
-            driveAccountRequest = null,
-            isProgressVisible = false,
-            items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
-        )
+        updateDriveRequest(null)
     }
 
     private fun gDriveSyncNow() {
@@ -279,43 +293,35 @@ class SettingsViewModel : BaseFlowViewModel<SettingsViewState, SettingsViewEvent
             gDriveSyncToggle(true)
             return
         }
-        val generation = driveSyncProblems.syncGeneration("SettingsViewModel") ?: return
-        val googleAccount = driveSyncProblems.accountForSync(generation)
-        if (googleAccount != null) {
-            appScope.launch {
-                try {
-                    viewState = viewState.copy(isProgressVisible = true)
-                    emitAction(showToastAction(resId = R.string.sync_start))
-                    val gDriveSync = get<GDriveSync> { parametersOf(googleAccount) }
-                    gDriveSync.doSync()
-                    driveSyncProblems.syncSucceeded(generation)
-                    viewState = viewState.copy(
-                        isProgressVisible = false,
-                        items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
-                    )
-                    emitAction(showToastAction(resId = R.string.sync_finish))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: GDriveSync.SyncError) {
-                    viewState = viewState.copy(isProgressVisible = false)
-                    val resolution = e.error?.intent
-                    if (resolution != null && !driveSyncProblems.canRequestAuthorization(generation)) return@launch
-                    emitAction(showToastAction(resId = R.string.sync_error))
-                    if (resolution != null) {
-                        AppLog.e("Google Drive sync requires interactive sign in: ${e.message}", "SettingsViewModel")
-                        emitAction(SettingsViewAction.GDriveErrorIntent(resolution, generation = generation))
-                    } else if (!driveSyncProblems.handle(e, "SettingsViewModel", generation)) {
-                        AppLog.e(e)
-                    }
-                } catch (e: Exception) {
+        val session = driveSyncProblems.syncSession("SettingsViewModel") ?: return
+        appScope.launch {
+            try {
+                viewState = viewState.copy(isProgressVisible = true)
+                emitAction(showToastAction(resId = R.string.sync_start))
+                get<GDriveSync> { parametersOf(session.account) }.doSync()
+                driveSyncProblems.syncSucceeded(session.generation)
+                emitAction(showToastAction(resId = R.string.sync_finish))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GDriveSync.SyncError) {
+                val resolution = e.error?.intent
+                if (resolution != null && !driveSyncProblems.canRequestAuthorization(session.generation)) return@launch
+                emitAction(showToastAction(resId = R.string.sync_error))
+                if (resolution != null) {
+                    AppLog.w("Google Drive sync requires interactive sign in", "SettingsViewModel")
+                    emitAction(SettingsViewAction.GDriveErrorIntent(resolution, generation = session.generation))
+                } else if (!driveSyncProblems.handle(e, "SettingsViewModel", session.generation)) {
                     AppLog.e(e)
-                    viewState = viewState.copy(isProgressVisible = false)
-                    emitAction(showToastAction(resId = R.string.sync_error))
                 }
+            } catch (e: Exception) {
+                AppLog.e(e)
+                emitAction(showToastAction(resId = R.string.sync_error))
+            } finally {
+                viewState = viewState.copy(
+                    isProgressVisible = false,
+                    items = preferenceItems(prefs, inProgress = false, playServices, application, diagnostics.state.value)
+                )
             }
-        } else {
-            viewState = viewState.copy(isProgressVisible = false)
-            emitAction(showToastAction(resId = R.string.no_gdrive_account))
         }
     }
 

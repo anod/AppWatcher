@@ -182,6 +182,33 @@ class MainViewModelSettingsTest {
     }
 
     @Test
+    fun pausedDriveBackupOffersSettingsOncePerLossEvenWithNotificationsOff() {
+        preferences.account = null
+        preferences.isDriveSyncEnabled = true
+        notifications.areNotificationsEnabled = false
+        start()
+        send(MainViewEvent.OnResume)
+
+        assertTrue(viewModel.viewState.showDriveBackupPrompt)
+        send(MainViewEvent.DriveBackupPromptResult(openSettings = true))
+        assertEquals(DrawerItem.Id.Settings, (actions.single() as MainViewAction.NavigateTo).id)
+        send(MainViewEvent.OnResume)
+        assertFalse(viewModel.viewState.showDriveBackupPrompt)
+
+        preferences.driveAccount = android.accounts.Account("backup@example.invalid", "com.google")
+        preferences.isDriveAccountSignInRequired = false
+        send(MainViewEvent.OnResume)
+        assertFalse(viewModel.viewState.showDriveBackupPrompt)
+        preferences.isDriveAccountSignInRequired = true
+        send(MainViewEvent.OnResume)
+        assertTrue(viewModel.viewState.showDriveBackupPrompt)
+        send(MainViewEvent.DriveBackupPromptResult(openSettings = false))
+        assertFalse(viewModel.viewState.showDriveBackupPrompt)
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        assertEquals(1, actions.size)
+    }
+
+    @Test
     fun savedAccountStillRequestsDeviceRegistration() {
         preferences.account = AuthAccount("account@example.com", AuthTokenBlocking.ACCOUNT_TYPE, "", "", "")
         start()

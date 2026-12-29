@@ -168,8 +168,6 @@ dependencies {
     implementation(libs.work.runtime.ktx)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.core.splashscreen)
-    implementation(libs.androidx.credentials)
-    implementation(libs.androidx.credentials.play.services.auth)
     implementation(libs.androidx.emoji2)
 
     implementation(libs.androidx.navigation3.runtime)
@@ -198,7 +196,6 @@ dependencies {
     implementation(libs.play.services.identity)
     implementation(libs.play.services.auth)
     implementation(libs.play.services.basement)
-    implementation(libs.google.id)
 
     implementation(libs.google.api.client)
     implementation(libs.google.api.client.android)

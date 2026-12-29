@@ -39,6 +39,7 @@ class StableStartupPreferencesRule(private val overrides: Map<String, Any> = emp
         devicePreferences.edit().clear().commit()
         val editor = preferences.edit()
             .putInt("update_frequency", 0)
+            .putBoolean("drive_sync", false)
             .putBoolean("crash-reports", false)
         overrides.forEach { (key, value) -> editor.putValue(key, value) }
         editor.commit()

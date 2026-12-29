@@ -42,6 +42,8 @@ internal enum class DriveSyncProblem(val key: String) {
     }
 }
 
+internal data class DriveSyncSession(val account: Account, val generation: Int, val lastSyncTime: Long)
+
 /** Notifies about a Drive user problem once instead of reporting it as an error on every retry. */
 class DriveSyncProblems(
     private val context: ApplicationContext,
@@ -50,7 +52,7 @@ class DriveSyncProblems(
 ) {
     // UpdateCheck and UploadService can fail or succeed concurrently; keep each preference + notification update atomic.
     private val lock = Any()
-    private var accountGeneration = 0
+    private var accountGeneration by preferences::driveAccountGeneration
 
     /** Returns false when [error] is not a known user problem and should be reported as usual. */
     fun handle(error: Throwable, tag: String, generation: Int): Boolean {
@@ -69,30 +71,27 @@ class DriveSyncProblems(
         return true
     }
 
-    fun syncGeneration(tag: String): Int? = synchronized(lock) {
+    internal fun syncSession(tag: String): DriveSyncSession? = synchronized(lock) {
         if (!preferences.isDriveSyncEnabled) {
             return@synchronized null
         }
-        if (preferences.isDriveAccountSignInRequired) {
+        val account = preferences.driveAccount
+        if (account == null || preferences.isDriveAccountSignInRequired) {
             AppLog.w("Google Drive backup paused: account selection required", tag)
             notifyProblem(DriveSyncProblem.AccountNotPresent)
             return@synchronized null
         }
-        accountGeneration
+        DriveSyncSession(account, accountGeneration, preferences.lastDriveSyncTime)
     }
 
-    fun syncSucceeded(generation: Int) {
-        synchronized(lock) {
-            if (canRequestAuthorization(generation)) {
-                preferences.lastDriveSyncTime = System.currentTimeMillis()
-                clear()
-            }
-        }
+    fun syncSucceeded(generation: Int): Boolean = synchronized(lock) {
+        if (!canRequestAuthorization(generation)) return@synchronized false
+        preferences.lastDriveSyncTime = System.currentTimeMillis()
+        clear()
+        true
     }
 
-    fun accountForSync(generation: Int): Account? = synchronized(lock) {
-        if (canRequestAuthorization(generation)) preferences.driveAccount else null
-    }
+    fun isCurrentSelection(request: Int): Boolean = synchronized(lock) { request == accountGeneration }
 
     fun canRequestAuthorization(generation: Int): Boolean = synchronized(lock) {
         generation == accountGeneration && preferences.isDriveSyncEnabled && !preferences.isDriveAccountSignInRequired

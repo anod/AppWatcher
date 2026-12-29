@@ -119,10 +119,23 @@ class Preferences(
         get() = devicePreferences.getString(DRIVE_ACCOUNT_NAME, null)?.let { Account(it, GoogleAuthUtil.GOOGLE_ACCOUNT_TYPE) }
         set(value) = devicePreferences.edit { putString(DRIVE_ACCOUNT_NAME, value?.name) }
 
+    // A pending account chooser or consent result can outlive the app process.
+    internal var driveAccountGeneration: Int
+        get() = devicePreferences.getInt(DRIVE_ACCOUNT_GENERATION, 0)
+        set(value) = devicePreferences.edit { putInt(DRIVE_ACCOUNT_GENERATION, value) }
+
     // Legacy installs saved the Drive switch, but only Google Sign-In knew which account was chosen.
     var isDriveAccountSignInRequired: Boolean
-        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, false) || (isDriveSyncEnabled && driveAccount == null)
-        set(value) = devicePreferences.edit().putBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, value).apply()
+        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, false) ||
+            (isDriveSyncEnabled && !devicePreferences.contains(DRIVE_ACCOUNT_NAME))
+        set(value) = devicePreferences.edit {
+            putBoolean(DRIVE_ACCOUNT_SIGN_IN_REQUIRED, value)
+            if (!value) remove(DRIVE_ACCOUNT_PROMPT_DISMISSED)
+        }
+
+    internal var isDriveAccountPromptDismissed: Boolean
+        get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_PROMPT_DISMISSED, false)
+        set(value) = devicePreferences.edit { putBoolean(DRIVE_ACCOUNT_PROMPT_DISMISSED, value) }
 
     val deviceConfigRevision: Int
         get() = devicePreferences.getInt(DEVICE_CONFIG_REVISION, 0)
@@ -395,7 +408,9 @@ class Preferences(
         private const val DEVICE_CONFIG_REVISION = "device_config_revision"
         private const val DRIVE_SYNC_PROBLEM = "drive_sync_problem"
         private const val DRIVE_ACCOUNT_NAME = "drive_account_name"
+        private const val DRIVE_ACCOUNT_GENERATION = "drive_account_generation"
         private const val DRIVE_ACCOUNT_SIGN_IN_REQUIRED = "drive_account_sign_in_required"
+        private const val DRIVE_ACCOUNT_PROMPT_DISMISSED = "drive_account_prompt_dismissed"
         private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"

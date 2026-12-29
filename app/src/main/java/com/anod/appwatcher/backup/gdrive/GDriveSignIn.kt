@@ -2,6 +2,7 @@ package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.LocalActivity
@@ -17,14 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.credentials.ClearCredentialStateRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.GetCredentialRequest
-import androidx.credentials.exceptions.ClearCredentialException
-import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.credentials.exceptions.NoCredentialException
-import com.anod.appwatcher.R
+import com.anod.appwatcher.accounts.AccountSelectionRequest
+import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -32,9 +27,6 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
-import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
 import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.services.drive.DriveScopes
@@ -84,60 +76,57 @@ internal fun driveConsentResult(account: Account, result: ActivityResult, extrac
     }
 }
 
-private suspend fun chooseAccount(activity: Activity): Account? {
-    val manager = CredentialManager.create(activity)
-    // An explicit replacement must not reuse the credential provider's last session.
-    manager.clearCredentialState(ClearCredentialStateRequest())
-    val option = GetSignInWithGoogleOption.Builder(activity.getString(R.string.default_web_client_id)).build()
-    val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-    val credential = manager.getCredential(activity, request).credential
-    if (credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) return null
-    val email = GoogleIdTokenCredential.createFrom(credential.data).email
-    return if (email.isNullOrBlank()) null else Account(email, GoogleAuthUtil.GOOGLE_ACCOUNT_TYPE)
-}
-
 @Composable
 internal fun DriveAccountPicker(onResult: (DriveSignInResult) -> Unit) {
     val activity = checkNotNull(LocalActivity.current)
     val client = remember(activity) { Identity.getAuthorizationClient(activity) }
     val currentOnResult by rememberUpdatedState(onResult)
-    var pendingAccount by rememberSaveable { mutableStateOf<Account?>(null) }
+    var selectedAccount by rememberSaveable { mutableStateOf<Account?>(null) }
+    var awaitingResult by rememberSaveable { mutableStateOf(false) }
+    val chooser = rememberLauncherForActivityResult(AccountSelectionRequest()) { result ->
+        when (result) {
+            is AccountSelectionResult.Success -> {
+                selectedAccount = result.account
+                awaitingResult = false
+            }
+            AccountSelectionResult.Canceled -> currentOnResult(DriveSignInResult.Canceled)
+            is AccountSelectionResult.Error -> currentOnResult(DriveSignInResult.Failed(CommonStatusCodes.INTERNAL_ERROR))
+        }
+    }
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val account = pendingAccount ?: return@rememberLauncherForActivityResult
+        val account = selectedAccount ?: return@rememberLauncherForActivityResult
         currentOnResult(driveConsentResult(account, result, client::getAuthorizationResultFromIntent))
     }
 
-    LaunchedEffect(activity) {
-        if (pendingAccount != null) return@LaunchedEffect
+    LaunchedEffect(activity, selectedAccount) {
+        // The registry will deliver the existing chooser or consent result after recreation.
+        if (awaitingResult) return@LaunchedEffect
         val result = try {
-            val account = chooseAccount(activity)
+            val account = selectedAccount
             if (account == null) {
-                DriveSignInResult.Failed(CommonStatusCodes.INVALID_ACCOUNT)
-            } else {
-                val authorization = client.authorize(driveAuthorizationRequest(account)).await()
-                val pendingIntent = authorization.pendingIntent
-                if (pendingIntent != null) {
-                    pendingAccount = account
-                    consent.launch(IntentSenderRequest.Builder(pendingIntent).build())
-                    return@LaunchedEffect
-                }
-                authorizedAccount(account, authorization)
+                awaitingResult = true
+                chooser.launch(null)
+                return@LaunchedEffect
             }
-        } catch (_: GetCredentialCancellationException) {
-            DriveSignInResult.Canceled
+            if (account.type != GoogleAuthUtil.GOOGLE_ACCOUNT_TYPE) {
+                currentOnResult(DriveSignInResult.Failed(CommonStatusCodes.INVALID_ACCOUNT))
+                return@LaunchedEffect
+            }
+            val authorization = client.authorize(driveAuthorizationRequest(account)).await()
+            val pendingIntent = authorization.pendingIntent
+            if (pendingIntent != null) {
+                awaitingResult = true
+                consent.launch(IntentSenderRequest.Builder(pendingIntent).build())
+                return@LaunchedEffect
+            }
+            authorizedAccount(account, authorization)
         } catch (_: CancellationException) {
             ensureActive()
             DriveSignInResult.Canceled
         } catch (e: ApiException) {
             e.signInFailure()
-        } catch (_: ClearCredentialException) {
+        } catch (_: ActivityNotFoundException) {
             DriveSignInResult.Failed(CommonStatusCodes.INTERNAL_ERROR)
-        } catch (_: NoCredentialException) {
-            DriveSignInResult.Failed(CommonStatusCodes.INVALID_ACCOUNT)
-        } catch (_: GetCredentialException) {
-            DriveSignInResult.Failed(CommonStatusCodes.SIGN_IN_REQUIRED)
-        } catch (_: GoogleIdTokenParsingException) {
-            DriveSignInResult.Failed(CommonStatusCodes.INVALID_ACCOUNT)
         }
         currentOnResult(result)
     }

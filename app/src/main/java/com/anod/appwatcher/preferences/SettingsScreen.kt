@@ -42,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.anod.appwatcher.R
@@ -69,7 +70,7 @@ import org.koin.java.KoinJavaComponent
 
 @Composable
 fun SettingsScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (NavKey) -> Unit) {
-    val viewModel: SettingsViewModel = viewModel()
+    val viewModel = viewModel { SettingsViewModel(createSavedStateHandle()) }
     val screenState by viewModel.viewStates.collectAsState(initial = viewModel.viewState)
     val context = LocalContext.current
     val currentNavigateBack by rememberUpdatedState(navigateBack)

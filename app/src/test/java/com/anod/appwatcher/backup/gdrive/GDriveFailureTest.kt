@@ -9,12 +9,16 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import androidx.work.ListenableWorker
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.anod.appwatcher.R
 import com.anod.appwatcher.backup.DbJsonReader
 import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.TagsTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Price
 import com.anod.appwatcher.database.entities.Tag
@@ -60,7 +64,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -226,7 +232,7 @@ class GDriveFailureTest {
         withUploadService { service ->
             service.doWork()
             val problems = service.problems
-            problems.notifySignInRequired(checkNotNull(problems.syncGeneration("test")))
+            problems.notifySignInRequired(checkNotNull(problems.syncSession("test")).generation)
             service.doWork()
             service.doWork()
 
@@ -271,7 +277,7 @@ class GDriveFailureTest {
     }
 
     @Test
-    fun legacyDriveUploadsWaitForConsentThenUseOnlyTheConfirmedAccount() = runBackup {
+    fun legacyDriveUploadsWaitForConsentThenMergeTheConfirmedAccountsBackup() = runBackup {
         withUploadService { service ->
             service.prefs.driveAccount = null
             service.prefs.lastDriveSyncTime = 123L
@@ -287,9 +293,63 @@ class GDriveFailureTest {
 
             val chosen = Account("replacement@example.invalid", "com.google")
             service.problems.accountSelected(service.problems.beginAccountSelection(), chosen)
+            BackupTransportShadow.remoteJson = """{"apps":[],"tags":[{"id":73,"name":"other-device","color":1}]}"""
+            db.tags().insert("local", Tag.DEFAULT_COLOR)
             assertEquals(ListenableWorker.Result.success(), service.doWork())
             assertEquals(setOf(chosen), BackupCredentialShadow.accounts.toSet())
-            assertNotNull(BackupTransportShadow.uploaded)
+            val payload = String(checkNotNull(BackupTransportShadow.uploaded), Charsets.UTF_8)
+            assertEquals(setOf("other-device", "local"), DbJsonReader().read(payload.reader()).tags.map { it.name }.toSet())
+            assertTrue(service.prefs.lastDriveSyncTime > 0)
+
+            // Later local edits can use the upload-only path.
+            BackupTransportShadow.downloadFailure = ConnectException("unexpected second download")
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+        }
+    }
+
+    @Test
+    fun editsAfterTheFirstSnapshotAreUploadedWithoutCancelingTheMerge() = runBackup {
+        WorkManagerTestInitHelper.initializeTestWorkManager(context)
+        val work = WorkManager.getInstance(context)
+        val driver = checkNotNull(WorkManagerTestInitHelper.getTestDriver(context))
+        fun pending() = work.getWorkInfosForUniqueWork("GDriveUpload").get().single { !it.state.isFinished }
+        suspend fun runUpload(upload: WorkInfo) {
+            driver.setInitialDelayMet(upload.id)
+            driver.setAllConstraintsMet(upload.id)
+            val result = withTimeout(10_000) { work.getWorkInfoByIdFlow(upload.id).first { it?.state?.isFinished == true } }
+            assertEquals(WorkInfo.State.SUCCEEDED, result?.state)
+        }
+
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            service.observer.onInvalidated(setOf(TagsTable.TABLE))
+            BackupTransportShadow.onUpload = {
+                runBlocking { db.tags().insert("late", Tag.DEFAULT_COLOR) }
+                repeat(2) { service.observer.onInvalidated(setOf(TagsTable.TABLE)) }
+            }
+            runUpload(pending())
+            assertFalse(checkNotNull(BackupTransportShadow.uploaded).decodeToString().contains("late"))
+
+            BackupTransportShadow.onUpload = null
+            runUpload(pending())
+            val payload = checkNotNull(BackupTransportShadow.uploaded).decodeToString()
+            assertEquals(listOf("late"), DbJsonReader().read(payload.reader()).tags.map { it.name })
+        }
+    }
+
+    @Test
+    fun failedFirstMergeCannotFallBackToOverwritingTheBackup() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.downloadFailure = ConnectException("download failed")
+            repeat(2) {
+                assertEquals(ListenableWorker.Result.failure(), service.doWork())
+                assertEquals(-1L, service.prefs.lastDriveSyncTime)
+                assertEquals(null, BackupTransportShadow.uploaded)
+            }
+            BackupTransportShadow.downloadFailure = null
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+            assertTrue(service.prefs.lastDriveSyncTime > 0)
         }
     }
 
@@ -603,6 +663,7 @@ class GDriveFailureTest {
         val service = UploadServiceRun(Preferences(context, NotificationManager.NoOp(), scope, DiagnosticAllowlist(emptySet())))
         service.prefs.driveAccount = account
         service.prefs.isDriveSyncEnabled = true
+        service.prefs.lastDriveSyncTime = 123L
         val previousListener = AppLog.instance.listener
         AppLog.instance.listener = object : AppLog.Listener {
             override fun onLogException(tr: Throwable) {
@@ -613,6 +674,8 @@ class GDriveFailureTest {
             modules(module {
                 single { service.prefs }
                 single { service.problems }
+                single { service.observer }
+                factory { (selected: Account) -> GDriveSync(selected, ApplicationContext(context), db) }
                 factory { (selected: Account) -> GDriveUpload(selected, ApplicationContext(context), db) }
             })
         }
@@ -628,6 +691,7 @@ class GDriveFailureTest {
     private inner class UploadServiceRun(val prefs: Preferences) {
         val notifications = TestNotificationManager()
         val problems = DriveSyncProblems(ApplicationContext(context), notifications, prefs)
+        val observer = UploadServiceContentObserver(context, prefs)
         val reportedErrors = mutableListOf<Throwable>()
         val notifiedIds: List<Int>
             get() = notifications.posted.map { it.first }
@@ -699,6 +763,7 @@ class BackupTransportShadow {
         var remoteExists = true
         var stall: Stall? = null
         var uploaded: ByteArray? = null
+        var onUpload: (() -> Unit)? = null
         var remoteJson = """{"apps":[],"tags":[]}"""
 
         @Volatile var stallStartedAt = 0L
@@ -713,6 +778,7 @@ class BackupTransportShadow {
             stallStartedAt = 0L
             connectionsOpen.clear()
             uploaded = null
+            onUpload = null
             remoteJson = """{"apps":[],"tags":[]}"""
         }
 
@@ -770,6 +836,7 @@ class BackupTransportShadow {
                     } else {
                         bytes
                     }
+                    onUpload?.invoke()
                 }
             }
 

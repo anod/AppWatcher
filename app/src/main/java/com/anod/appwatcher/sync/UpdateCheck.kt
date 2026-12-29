@@ -589,7 +589,7 @@ class UpdateCheck internal constructor(
         }
         if (preferences.isDriveSyncEnabled) {
             AppLog.d("DriveSyncEnabled = true")
-            performGDriveSync(preferences, now)
+            performGDriveSync(now)
         } else {
             AppLog.d("DriveSyncEnabled = false, skipping...")
         }
@@ -889,27 +889,25 @@ class UpdateCheck internal constructor(
         }
     }
 
-    private suspend fun performGDriveSync(pref: Preferences, now: Long) {
-        val generation = driveSyncProblems.syncGeneration("UpdateCheck") ?: return
-        val driveSyncTime = pref.lastDriveSyncTime
-        if (driveSyncTime == (-1).toLong() || now > DateUtils.DAY_IN_MILLIS + driveSyncTime) {
+    private suspend fun performGDriveSync(now: Long) {
+        val session = driveSyncProblems.syncSession("UpdateCheck") ?: return
+        if (session.lastSyncTime == -1L || now > DateUtils.DAY_IN_MILLIS + session.lastSyncTime) {
             AppLog.d("DriveSync perform sync")
-            val googleAccount = driveSyncProblems.accountForSync(generation) ?: return
 
             try {
                 AppLog.i("Perform Google Drive sync", "UpdateCheck")
                 val completed = syncGDriveWithin(DRIVE_SYNC_TIMEOUT_MILLIS) {
-                    koin.get<GDriveSync> { parametersOf(googleAccount) }.doSync()
+                    koin.get<GDriveSync> { parametersOf(session.account) }.doSync()
                 }
                 if (completed) {
-                    driveSyncProblems.syncSucceeded(generation)
+                    driveSyncProblems.syncSucceeded(session.generation)
                 } else {
                     AppLog.e("Perform Google Drive sync timed out after ${DRIVE_SYNC_TIMEOUT_MILLIS}ms", "UpdateCheck")
                 }
             } catch (e: GDriveSync.SyncError) {
                 if (e.error != null) {
-                    driveSyncProblems.notifySignInRequired(generation)
-                } else if (!driveSyncProblems.handle(e, "UpdateCheck", generation)) {
+                    driveSyncProblems.notifySignInRequired(session.generation)
+                } else if (!driveSyncProblems.handle(e, "UpdateCheck", session.generation)) {
                     AppLog.e("Perform Google Drive sync exception: ${e.message}", "UpdateCheck", e)
                 }
             }

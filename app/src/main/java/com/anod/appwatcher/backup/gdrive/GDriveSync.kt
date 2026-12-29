@@ -29,10 +29,12 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
     class SyncError(val error: UserRecoverableAuthException?, cause: Exception) : Exception(cause.message, cause)
 
-    suspend fun doSync() = withContext(Dispatchers.IO) {
+    suspend fun doSync() = doSync { }
+
+    internal suspend fun doSync(beforeSnapshot: () -> Unit) = withContext(Dispatchers.IO) {
         try {
             sLock.withLock {
-                return@withContext doSyncLocked(database)
+                return@withContext doSyncLocked(database, beforeSnapshot)
             }
         } catch (e: CancellationException) {
             throw e
@@ -42,7 +44,7 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
         }
     }
 
-    private suspend fun doSyncLocked(db: AppsDatabase) = withContext(Dispatchers.IO) {
+    private suspend fun doSyncLocked(db: AppsDatabase, beforeSnapshot: () -> Unit) = withContext(Dispatchers.IO) {
         AppLog.i("Sync to remote " + AppListFile.fileName, "GDriveSync")
         val driveClient = DriveService(createCredentials(context.actual, googleAccount), "AppWatcher")
         val file = DriveIdFile(AppListFile, driveClient, context.actual)
@@ -55,6 +57,7 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
             insertRemoteItems(file, db)
         }
 
+        beforeSnapshot()
         if (driveId == null) {
             if (db.apps().count(false) == 0) {
                 AppLog.i("No apps to back up", "GDriveSync")
