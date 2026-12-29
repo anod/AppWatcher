@@ -13,7 +13,9 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
 import com.google.android.gms.auth.UserRecoverableAuthException
 import info.anodsplace.applog.AppLog
+import info.anodsplace.framework.json.MalformedJsonException
 import java.io.BufferedReader
+import java.io.EOFException
 import java.io.Reader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +59,14 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
         if (driveId != null) {
             AppLog.i("Read remote items", "GDriveSync")
-            file.read(driveId) { insertRemoteItems(it, db) }
+            file.read(driveId) { reader ->
+                try {
+                    insertRemoteItems(reader, db)
+                } catch (e: EOFException) {
+                    // The download is complete. EOF in the staged JSON is not a transport failure.
+                    throw MalformedJsonException("Incomplete Drive backup").initCause(e)
+                }
+            }
         }
 
         beforeSnapshot()

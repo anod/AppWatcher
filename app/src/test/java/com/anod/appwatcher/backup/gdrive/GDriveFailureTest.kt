@@ -526,6 +526,38 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun truncatedGzipDownloadRetriesTheFirstMerge() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.truncateGzipDownload = true
+            assertEquals(ListenableWorker.Result.retry(), service.doWork())
+            assertEquals(-1L, service.prefs.lastDriveSyncTime)
+            assertEquals(null, BackupTransportShadow.uploaded)
+            assertNoStagingFiles()
+
+            BackupTransportShadow.truncateGzipDownload = false
+            BackupTransportShadow.remoteJson = REMOTE_BACKUP
+            db.tags().insert("local", Tag.DEFAULT_COLOR)
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+            val payload = checkNotNull(BackupTransportShadow.uploaded).decodeToString()
+            assertEquals(setOf("remote", "local"), DbJsonReader().read(payload.reader()).tags.map { it.name }.toSet())
+        }
+    }
+
+    @Test
+    fun incompleteStoredJsonDoesNotRetryOrOverwriteTheBackup() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.remoteJson = REMOTE_BACKUP.dropLast(1)
+            assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            assertEquals(-1L, service.prefs.lastDriveSyncTime)
+            assertEquals(null, BackupTransportShadow.uploaded)
+            assertEquals(0, db.apps().count(true))
+            assertNoStagingFiles()
+        }
+    }
+
+    @Test
     fun legacyBackupDoesNotBorrowThePlayAccountOrStopPlayUpdates() = runBackup {
         val harness = UpdateCheckHarness(context)
         try {
@@ -932,6 +964,7 @@ class BackupTransportShadow {
         private val EMPTY_DEFLATE_BLOCK = intArrayOf(0, 0, 0, 0xff, 0xff)
         private val connectionsOpen = CopyOnWriteArrayList<CountDownLatch>()
         var downloadFailure: Exception? = null
+        var truncateGzipDownload = false
         var uploadFailure: Exception? = null
         var listFailure: Exception? = null
         var uploadDeniedReason: String? = null
@@ -946,6 +979,7 @@ class BackupTransportShadow {
 
         fun reset() {
             downloadFailure = null
+            truncateGzipDownload = false
             uploadFailure = null
             listFailure = null
             uploadDeniedReason = null
@@ -967,6 +1001,7 @@ class BackupTransportShadow {
             private val open = CountDownLatch(1).also { connectionsOpen += it }
             private val isUpload = url.path.contains("/upload/") || url.path.contains("upload-session")
             private val isDownload = url.query?.contains("alt=media") == true
+            private val compressedDownload = isDownload && (truncateGzipDownload || stall == Stall.COMPRESSED_DOWNLOAD)
             private val isInitiation = url.query?.contains("uploadType=resumable") == true
             private val isStalled: Boolean
                 get() = when (stall) {
@@ -992,10 +1027,10 @@ class BackupTransportShadow {
             private val headers: Map<String, List<String>>
                 get() = buildMap {
                     put("Content-Type", listOf("application/json; charset=UTF-8"))
-                    if (!isStalled) {
-                        put("Content-Length", listOf(body.toByteArray().size.toString()))
-                    } else if (stall == Stall.COMPRESSED_DOWNLOAD) {
+                    if (compressedDownload) {
                         put("Content-Encoding", listOf("gzip"))
+                    } else if (!isStalled) {
+                        put("Content-Length", listOf(body.toByteArray().size.toString()))
                     }
                     if (isInitiation) {
                         put("Location", listOf("https://backup-test.invalid/upload-session"))
@@ -1030,7 +1065,11 @@ class BackupTransportShadow {
             override fun disconnect() = open.countDown()
             override fun usingProxy(): Boolean = false
             override fun getOutputStream(): OutputStream = if (isStalled) stalledOutput else output
-            override fun getInputStream(): InputStream = if (isStalled) stalledInput else ByteArrayInputStream(body.toByteArray())
+            override fun getInputStream(): InputStream = when {
+                isStalled -> stalledInput
+                compressedDownload -> ByteArray(GZIP_HEADER.size) { GZIP_HEADER[it].toByte() }.inputStream()
+                else -> ByteArrayInputStream(body.toByteArray())
+            }
             override fun getErrorStream(): InputStream? = if (isUpload && uploadDeniedReason != null) inputStream else null
             override fun getResponseCode(): Int = when {
                 isStalled && stall == Stall.UPLOAD -> throw SocketTimeoutException("test upload got no response")

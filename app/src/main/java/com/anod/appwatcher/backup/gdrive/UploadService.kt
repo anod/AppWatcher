@@ -12,6 +12,7 @@ import androidx.work.WorkerParameters
 import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.api.client.http.HttpResponseException
 import info.anodsplace.applog.AppLog
+import java.io.EOFException
 import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
@@ -108,7 +109,7 @@ private fun GDriveSync.SyncError.isTransientTransferFailure(): Boolean = when (v
         } == true
         else -> false
     }
-    is SocketException, is SocketTimeoutException, is UnknownHostException -> true
+    is EOFException, is SocketException, is SocketTimeoutException, is UnknownHostException -> true
     is IOException -> error.message == "NetworkError"
     else -> false
 }
