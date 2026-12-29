@@ -57,20 +57,17 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
         if (driveId != null) {
             AppLog.i("Read remote items", "GDriveSync")
-            insertRemoteItems(file, db)
+            file.read(driveId) { insertRemoteItems(it, db) }
         }
 
         beforeSnapshot()
-        if (driveId == null) {
-            if (db.apps().count(false) == 0 && db.tags().loadIds().isEmpty()) {
-                AppLog.i("No apps or tags to back up", "GDriveSync")
-                return@withContext
-            }
-            file.create()
+        if (driveId == null && db.apps().count(false) == 0 && db.tags().loadIds().isEmpty()) {
+            AppLog.i("No apps or tags to back up", "GDriveSync")
+            return@withContext
         }
 
         val deletedTagIds = db.tags().loadDeletedIds()
-        val bytes = file.write(DbJsonWriter(), db)
+        val bytes = file.write(driveId, DbJsonWriter(), db)
         AppLog.i("Uploaded ${Formatter.formatShortFileSize(context.actual, bytes)}", "GDriveSync")
 
         AppLog.d("Clean locally deleted apps and tags")
@@ -83,13 +80,6 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
             0
         }
         AppLog.i("Cleaned $numRows locally deleted apps, $numTags tags, $numDeletedTags deleted tag records", "GDriveSync")
-    }
-
-    @Throws(Exception::class)
-    private suspend fun insertRemoteItems(file: DriveIdFile, db: AppsDatabase) {
-        file.read {
-            insertRemoteItems(it, db)
-        }
     }
 
     companion object {

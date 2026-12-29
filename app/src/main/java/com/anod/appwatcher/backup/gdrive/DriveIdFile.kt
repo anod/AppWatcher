@@ -33,13 +33,7 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
         val mimeType: String
     }
 
-    private var driveId: String? = null
-
-    suspend fun getId(): String? = withContext(Dispatchers.Main) {
-        if (driveId != null) {
-            return@withContext driveId
-        }
-
+    suspend fun getId(): String? {
         val list = driveClient.queryAppDataFiles(
             orderBy = "quotaBytesUsed desc",
             mimeType = file.mimeType,
@@ -48,25 +42,12 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
         )
         if (list.isEmpty() || list.files.isEmpty()) {
             AppLog.i("File not found " + file.fileName, "DriveIdFile")
-            return@withContext null
+            return null
         }
-        driveId = list.files[0].id
-        AppLog.i("Found $driveId", "DriveIdFile")
-        return@withContext driveId
+        return checkNotNull(list.files.first().id) { "Missing Drive file ID" }
     }
 
-    suspend fun create() = withContext(Dispatchers.Main) {
-        AppLog.i("Create a new file", "DriveIdFile")
-
-        driveId = driveClient.createFile(
-            name = file.fileName,
-            mimeType = file.mimeType,
-            space = GDriveSpace.AppData)
-    }
-
-    suspend fun write(writer: DbJsonWriter, db: AppsDatabase): Long = withContext(Dispatchers.IO) {
-        val driveId = requireId()
-
+    suspend fun write(driveId: String?, writer: DbJsonWriter, db: AppsDatabase): Long = withContext(Dispatchers.IO) {
         AppLog.i("Write full list to a temp file", "DriveIdFile")
         withTempFile { tempFile ->
             FileWriter(tempFile).use { writer.write(it, db) }
@@ -74,7 +55,11 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
             val bytes = tempFile.length()
             BufferedInputStream(FileInputStream(tempFile)).use { inputStream ->
                 AppLog.i("Save temp file to drive", "DriveIdFile")
-                driveClient.saveFile(driveId, file.mimeType, inputStream)
+                if (driveId == null) {
+                    driveClient.createFile(file.fileName, file.mimeType, GDriveSpace.AppData, inputStream)
+                } else {
+                    driveClient.saveFile(driveId, file.mimeType, inputStream)
+                }
             }
             bytes
         }
@@ -83,19 +68,13 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
     /**
      * Keeps the reader and staging file owned by this operation, including on cancellation.
      */
-    suspend fun <T> read(onRead: suspend (Reader) -> T): T = withContext(Dispatchers.IO) {
-        val driveId = requireId()
-
+    suspend fun <T> read(driveId: String, onRead: suspend (Reader) -> T): T = withContext(Dispatchers.IO) {
         withTempFile { tempFile ->
             AppLog.d("[GDrive] Read into temp $tempFile")
             FileOutputStream(tempFile).use { driveClient.readFile(driveId, it) }
             ensureActive()
             FileReader(tempFile).use { onRead(it) }
         }
-    }
-
-    private suspend fun requireId(): String = withContext(Dispatchers.Main) {
-        checkNotNull(driveId) { "Drive Id is not initialized" }
     }
 
     private suspend fun <T> withTempFile(block: suspend (File) -> T): T {

@@ -36,12 +36,9 @@ class GDriveUpload(private val googleAccount: Account, private val context: Appl
         val driveClient = DriveService(createCredentials(context.actual, googleAccount), "AppWatcher")
         val file = DriveIdFile(AppListFile, driveClient, context.actual)
 
-        if (file.getId() == null) {
-            file.create()
-        }
-
+        val driveId = file.getId()
         val deletedTagIds = db.tags().loadDeletedIds()
-        val bytes = file.write(DbJsonWriter(), db)
+        val bytes = file.write(driveId, DbJsonWriter(), db)
         AppLog.i("Uploaded ${Formatter.formatShortFileSize(context.actual, bytes)}", "GDriveUpload")
 
         AppLog.d("[GDrive] Clean locally deleted apps and tags")

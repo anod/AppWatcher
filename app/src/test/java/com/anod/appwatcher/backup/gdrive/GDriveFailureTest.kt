@@ -143,7 +143,7 @@ class GDriveFailureTest {
         BackupTransportShadow.downloadFailure = expected
         val file = existingFile()
 
-        assertNetworkFailure(expected, failure { file.read { } })
+        assertNetworkFailure(expected, failure { file.read(FILE_ID) { } })
     }
 
     @Test
@@ -163,7 +163,7 @@ class GDriveFailureTest {
         BackupTransportShadow.uploadFailure = expected
         val file = existingFile()
 
-        assertNetworkFailure(expected, failure { file.write(DbJsonWriter(), db) })
+        assertNetworkFailure(expected, failure { file.write(FILE_ID, DbJsonWriter(), db) })
     }
 
     @Test
@@ -206,7 +206,7 @@ class GDriveFailureTest {
     @Test
     fun failedWorkerDoesNotReportSuccessOrAdvanceLastSyncTime() = runBackup {
         insertDeletionRecords()
-        BackupTransportShadow.quotaExceeded = true
+        BackupTransportShadow.uploadDeniedReason = "storageQuotaExceeded"
         withUploadService { service ->
             service.prefs.lastDriveSyncTime = 123L
             repeat(2) {
@@ -222,7 +222,7 @@ class GDriveFailureTest {
             assertTrue("Full Drive must not be reported: ${service.reportedErrors}", service.reportedErrors.isEmpty())
             assertTrue(service.notifications.cancelled.isEmpty())
 
-            BackupTransportShadow.quotaExceeded = false
+            BackupTransportShadow.uploadDeniedReason = null
             assertEquals(ListenableWorker.Result.success(), service.doWork())
             assertEquals(null, service.prefs.driveSyncProblem)
             assertEquals("Recovered backup must dismiss the notification", listOf(SyncNotification.GMS_NOTIFICATION_ID), service.notifications.cancelled)
@@ -231,7 +231,7 @@ class GDriveFailureTest {
 
     @Test
     fun quotaAlertCanReturnAfterAnAuthorizationAlertReplacesIt() = runBackup {
-        BackupTransportShadow.quotaExceeded = true
+        BackupTransportShadow.uploadDeniedReason = "storageQuotaExceeded"
         withUploadService { service ->
             service.doWork()
             val problems = service.problems
@@ -425,6 +425,28 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun failedFirstUploadDoesNotLeaveAnEmptyFileThatBlocksRetry() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.remoteExists = false
+            db.tags().insert("local", Tag.DEFAULT_COLOR)
+            BackupTransportShadow.uploadFailure = SocketTimeoutException("first upload failed")
+
+            assertEquals(ListenableWorker.Result.retry(), service.doWork())
+            assertEquals(-1L, service.prefs.lastDriveSyncTime)
+            assertFalse(BackupTransportShadow.remoteExists)
+
+            BackupTransportShadow.uploadFailure = null
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+            assertTrue(BackupTransportShadow.remoteExists)
+            val backup = DbJsonReader().read(BackupTransportShadow.remoteJson.reader())
+            assertEquals(listOf("local"), backup.tags.map { it.name })
+            assertTrue(service.prefs.lastDriveSyncTime > 0)
+            assertNoStagingFiles()
+        }
+    }
+
+    @Test
     fun interruptedFirstUploadRetriesTheMergeWithLateEdits() = runBackup {
         withUploadService { service ->
             service.prefs.lastDriveSyncTime = -1L
@@ -457,14 +479,28 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun initialMergeRetriesStructuredDriveThrottlingButNotPermissionErrors() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            for (reason in listOf("rateLimitExceeded", "userRateLimitExceeded", "insufficientFilePermissions")) {
+                BackupTransportShadow.uploadDeniedReason = reason
+                val expected = if (reason == "insufficientFilePermissions") ListenableWorker.Result.failure() else ListenableWorker.Result.retry()
+                assertEquals(reason, expected, service.doWork())
+                assertEquals(-1L, service.prefs.lastDriveSyncTime)
+                assertEquals(null, service.prefs.driveSyncProblem)
+            }
+        }
+    }
+
+    @Test
     fun firstMergeDoesNotRetryFullStorageOrAMissingAccount() = runBackup {
         withUploadService { service ->
             service.prefs.lastDriveSyncTime = -1L
-            BackupTransportShadow.quotaExceeded = true
+            BackupTransportShadow.uploadDeniedReason = "storageQuotaExceeded"
             assertEquals(ListenableWorker.Result.failure(), service.doWork())
             assertEquals(DriveSyncProblem.StorageQuotaExceeded.key, service.prefs.driveSyncProblem)
 
-            BackupTransportShadow.quotaExceeded = false
+            BackupTransportShadow.uploadDeniedReason = null
             BackupTransportShadow.listFailure = GoogleAuthIOException(GoogleAuthException("AccountNotPresent"))
             assertEquals(ListenableWorker.Result.failure(), service.doWork())
             assertTrue(service.prefs.isDriveAccountSignInRequired)
@@ -540,7 +576,7 @@ class GDriveFailureTest {
         BackupJsonWriterShadow.evictCache = true
         val file = existingFile()
 
-        val bytes = file.write(DbJsonWriter(), db)
+        val bytes = file.write(FILE_ID, DbJsonWriter(), db)
 
         assertTrue("Serialized cache file was lost before upload (${BackupJsonWriterShadow.evictedFiles} files evicted)", bytes > 0)
         assertNotNull(BackupTransportShadow.uploaded)
@@ -561,7 +597,7 @@ class GDriveFailureTest {
 
     @Test
     fun stagingIsRemovedAfterSuccessfulUpload() = runBackup {
-        existingFile().write(DbJsonWriter(), db)
+        existingFile().write(FILE_ID, DbJsonWriter(), db)
 
         assertNoStagingFiles()
     }
@@ -573,7 +609,7 @@ class GDriveFailureTest {
         val abandoned = File(dir, "${AppListFile.fileName}-abandoned.json")
         abandoned.writeText("""{"apps":[],"tags":[]}""")
         try {
-            existingFile().write(DbJsonWriter(), db)
+            existingFile().write(FILE_ID, DbJsonWriter(), db)
 
             assertTrue("Abandoned snapshot was retained", !abandoned.exists())
         } finally {
@@ -589,7 +625,7 @@ class GDriveFailureTest {
             val first = existingFile()
             val second = existingFile()
             val read = async {
-                first.read { reader ->
+                first.read(FILE_ID) { reader ->
                     val dir = File(context.noBackupFilesDir, "drive-staging")
                     val active = dir.listFiles().orEmpty().single()
                     reading.complete(active)
@@ -600,7 +636,7 @@ class GDriveFailureTest {
             }
             try {
                 val active = reading.await()
-                second.write(DbJsonWriter(), db)
+                second.write(FILE_ID, DbJsonWriter(), db)
                 assertTrue("Concurrent cleanup deleted active snapshot", active.exists())
             } finally {
                 finishReading.complete(Unit)
@@ -612,7 +648,7 @@ class GDriveFailureTest {
 
     @Test
     fun stagingIsRemovedAfterReaderCloses() = runBackup {
-        existingFile().read { assertEquals(emptyList<Tag>(), DbJsonReader().read(it).tags) }
+        existingFile().read(FILE_ID) { assertEquals(emptyList<Tag>(), DbJsonReader().read(it).tags) }
 
         assertNoStagingFiles()
     }
@@ -620,7 +656,7 @@ class GDriveFailureTest {
     @Test
     fun stagingIsRemovedAfterDownloadFailure() = runBackup {
         BackupTransportShadow.downloadFailure = ConnectException("test download connection failure")
-        assertTrue(failure { existingFile().read { } } is ConnectException)
+        assertTrue(failure { existingFile().read(FILE_ID) { } } is ConnectException)
 
         assertNoStagingFiles()
     }
@@ -628,7 +664,7 @@ class GDriveFailureTest {
     @Test
     fun readerCancellationClosesStagingAndPropagates() = runBackup {
         val error = failure {
-            existingFile().read { throw CancellationException("test reader cancellation") }
+            existingFile().read(FILE_ID) { throw CancellationException("test reader cancellation") }
         }
 
         assertTrue(error is CancellationException)
@@ -687,12 +723,12 @@ class GDriveFailureTest {
         insertDeletionRecords()
         val tagId = db.tags().insert("Kept", Tag.DEFAULT_COLOR).toInt()
         val file = existingFile()
-        val bytes = file.write(DbJsonWriter(), db)
+        val bytes = file.write(FILE_ID, DbJsonWriter(), db)
         BackupTransportShadow.remoteJson = String(BackupTransportShadow.uploaded!!, Charsets.UTF_8)
         assertTrue("Unexpected upload payload: ${BackupTransportShadow.remoteJson.take(100)}",
             BackupTransportShadow.remoteJson.startsWith("{\"apps\":"))
 
-        file.read { reader ->
+        file.read(FILE_ID) { reader ->
             val restored = DbJsonReader().read(reader)
             assertEquals(listOf(tagId), restored.tags.map { it.id })
             assertEquals(listOf("deleted"), restored.apps.map { it.appId })
@@ -712,7 +748,7 @@ class GDriveFailureTest {
 
     private suspend fun assertQuotaFailurePreservesRecords(sync: Boolean) {
         insertDeletionRecords()
-        BackupTransportShadow.quotaExceeded = true
+        BackupTransportShadow.uploadDeniedReason = "storageQuotaExceeded"
         val error = try {
             if (sync) sync().doSync() else upload().doUploadInBackground()
             null
@@ -786,7 +822,7 @@ class GDriveFailureTest {
 
     private suspend fun existingFile(): DriveIdFile {
         val service = DriveService(HttpRequestInitializer { }, "Backup test")
-        return DriveIdFile(AppListFile, service, context).also { assertNotNull(it.getId()) }
+        return DriveIdFile(AppListFile, service, context).also { assertEquals(FILE_ID, it.getId()) }
     }
 
     private fun sync() = GDriveSync(account, ApplicationContext(context), db)
@@ -871,6 +907,7 @@ class GDriveFailureTest {
     }
 
     private companion object {
+        const val FILE_ID = "test-file"
         const val REMOTE_BACKUP = """{"apps":[{"id":"remote","packageName":"remote.package"}],"tags":[{"id":73,"name":"remote","color":1}]}"""
 
         // Long enough to reach the stalled transfer, far shorter than the stall itself.
@@ -897,7 +934,7 @@ class BackupTransportShadow {
         var downloadFailure: Exception? = null
         var uploadFailure: Exception? = null
         var listFailure: Exception? = null
-        var quotaExceeded = false
+        var uploadDeniedReason: String? = null
         var remoteExists = true
         var stall: Stall? = null
         var uploaded: ByteArray? = null
@@ -911,7 +948,7 @@ class BackupTransportShadow {
             downloadFailure = null
             uploadFailure = null
             listFailure = null
-            quotaExceeded = false
+            uploadDeniedReason = null
             remoteExists = true
             stall = null
             stallStartedAt = 0L
@@ -945,8 +982,8 @@ class BackupTransportShadow {
             private val body: String
                 get() = when {
                     isDownload -> remoteJson
-                    isUpload && quotaExceeded ->
-                        """{"error":{"code":403,"message":"Test quota exceeded","errors":[{"domain":"usageLimits","reason":"storageQuotaExceeded","message":"Test quota exceeded"}]}}"""
+                    isUpload && uploadDeniedReason != null ->
+                        """{"error":{"code":403,"message":"Forbidden","errors":[{"domain":"usageLimits","reason":"$uploadDeniedReason","message":"Forbidden"}]}}"""
                     isUpload && isInitiation -> ""
                     isUpload -> """{"id":"test-file"}"""
                     requestMethod == "POST" -> """{"id":"test-file"}"""
@@ -970,12 +1007,20 @@ class BackupTransportShadow {
                 if (isDownload) onDownload?.invoke()
                 if (isUpload) uploadFailure?.let { throw it }
                 if (!isDownload && !isUpload) listFailure?.let { throw it }
+                if (!isUpload && requestMethod == "POST") {
+                    remoteExists = true
+                    remoteJson = ""
+                }
                 if (isUpload && !isInitiation) {
                     val bytes = output.toByteArray()
                     uploaded = if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
                         GZIPInputStream(ByteArrayInputStream(bytes)).use { it.readBytes() }
                     } else {
                         bytes
+                    }
+                    if (!remoteExists && uploadDeniedReason == null) {
+                        remoteJson = checkNotNull(uploaded).decodeToString()
+                        remoteExists = true
                     }
                     onUpload?.invoke()
                 }
@@ -986,10 +1031,10 @@ class BackupTransportShadow {
             override fun usingProxy(): Boolean = false
             override fun getOutputStream(): OutputStream = if (isStalled) stalledOutput else output
             override fun getInputStream(): InputStream = if (isStalled) stalledInput else ByteArrayInputStream(body.toByteArray())
-            override fun getErrorStream(): InputStream? = if (isUpload && quotaExceeded) inputStream else null
+            override fun getErrorStream(): InputStream? = if (isUpload && uploadDeniedReason != null) inputStream else null
             override fun getResponseCode(): Int = when {
                 isStalled && stall == Stall.UPLOAD -> throw SocketTimeoutException("test upload got no response")
-                isUpload && quotaExceeded -> 403
+                isUpload && uploadDeniedReason != null -> 403
                 else -> 200
             }
             override fun getResponseMessage(): String = if (responseCode == 200) "OK" else "Forbidden"

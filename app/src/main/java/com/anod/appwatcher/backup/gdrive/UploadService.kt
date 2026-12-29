@@ -9,6 +9,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.google.api.client.googleapis.json.GoogleJsonResponseException
 import com.google.api.client.http.HttpResponseException
 import info.anodsplace.applog.AppLog
 import java.io.IOException
@@ -100,7 +101,13 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
 }
 
 private fun GDriveSync.SyncError.isTransientTransferFailure(): Boolean = when (val error = cause) {
-    is HttpResponseException -> error.statusCode == 408 || error.statusCode == 429 || error.statusCode in 500..599
+    is HttpResponseException -> when (error.statusCode) {
+        408, 429, in 500..599 -> true
+        403 -> error is GoogleJsonResponseException && error.details?.errors?.any {
+            it.reason == "rateLimitExceeded" || it.reason == "userRateLimitExceeded"
+        } == true
+        else -> false
+    }
     is SocketException, is SocketTimeoutException, is UnknownHostException -> true
     is IOException -> error.message == "NetworkError"
     else -> false

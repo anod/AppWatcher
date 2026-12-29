@@ -47,8 +47,8 @@ class DriveService(private val credential: HttpRequestInitializer, private val a
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     /**
-     * Builds a Drive client for one blocking call and runs the call on the service thread, because
-     * callers such as [DriveIdFile.getId] run on the main thread. Socket I/O, JSON parsing and gzip
+     * Builds a Drive client for one blocking call and runs the call on the service thread, even
+     * when invoked from the main thread. Socket I/O, JSON parsing and gzip
      * decoding ignore interrupts, so cancelling the call also disconnects the connections it opened.
      * The call then fails with an IOException, which is reported as the cancellation that caused it.
      */
@@ -75,16 +75,13 @@ class DriveService(private val credential: HttpRequestInitializer, private val a
         }
     }
 
-    /**
-     * Creates a text file in the user's My Drive folder and returns its file ID.
-     */
-    suspend fun createFile(name: String, mimeType: String, space: GDriveSpace): String = execute { drive ->
+    // A separate metadata-only create would strand an empty file if the initial upload failed.
+    suspend fun createFile(name: String, mimeType: String, space: GDriveSpace, content: InputStream): String = execute { drive ->
         val metadata = File()
-//                .setSpaces(listOf(space.name))
             .setParents(listOf(space.name))
             .setMimeType(mimeType)
             .setName(name)
-        val googleFile = drive.files().create(metadata).execute()
+        val googleFile = drive.files().create(metadata, InputStreamContent(mimeType, content)).execute()
             ?: throw IOException("Null result when requesting file creation.")
         googleFile.id
     }
