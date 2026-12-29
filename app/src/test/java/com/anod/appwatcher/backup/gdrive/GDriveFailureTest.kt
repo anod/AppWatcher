@@ -32,8 +32,10 @@ import com.google.android.gms.auth.GoogleAuthException
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAuthIOException
 import com.google.api.client.googleapis.json.GoogleJsonResponseException
+import com.google.api.client.http.HttpHeaders
 import com.google.api.client.http.HttpRequest
 import com.google.api.client.http.HttpRequestInitializer
+import com.google.api.client.http.HttpResponseException
 import com.google.api.client.http.javanet.DefaultConnectionFactory
 import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
@@ -338,12 +340,79 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun firstBackupCreatesAFileForActiveTagsWithoutWatchedApps() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.remoteExists = false
+            db.tags().insert("active", Tag.DEFAULT_COLOR)
+            db.tags().insertDeleted("removed", Tag.DEFAULT_COLOR)
+
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+
+            val payload = checkNotNull(BackupTransportShadow.uploaded).decodeToString()
+            val backup = DbJsonReader().read(payload.reader())
+            assertTrue(backup.apps.isEmpty())
+            assertEquals(listOf("active"), backup.tags.map { it.name })
+            assertTrue(service.prefs.lastDriveSyncTime > 0)
+        }
+    }
+
+    @Test
+    fun interruptedFirstUploadRetriesTheMergeWithLateEdits() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.onUpload = {
+                runBlocking { db.tags().insert("late", Tag.DEFAULT_COLOR) }
+                throw SocketTimeoutException("response lost")
+            }
+            assertEquals(ListenableWorker.Result.retry(), service.doWork())
+            assertEquals(-1L, service.prefs.lastDriveSyncTime)
+
+            BackupTransportShadow.onUpload = null
+            BackupTransportShadow.remoteJson = """{"apps":[],"tags":[{"id":73,"name":"other-device","color":1}]}"""
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+            val payload = checkNotNull(BackupTransportShadow.uploaded).decodeToString()
+            assertEquals(setOf("other-device", "late"), DbJsonReader().read(payload.reader()).tags.map { it.name }.toSet())
+        }
+    }
+
+    @Test
+    fun initialMergeRetriesRateLimitsAndServerErrorsButNotDeniedAccess() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            for (status in listOf(429, 503, 403)) {
+                BackupTransportShadow.listFailure = HttpResponseException.Builder(status, "Drive failure", HttpHeaders()).build()
+                val expected = if (status == 403) ListenableWorker.Result.failure() else ListenableWorker.Result.retry()
+                assertEquals("HTTP $status", expected, service.doWork())
+                assertEquals(-1L, service.prefs.lastDriveSyncTime)
+            }
+        }
+    }
+
+    @Test
+    fun firstMergeDoesNotRetryFullStorageOrAMissingAccount() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.quotaExceeded = true
+            assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            assertEquals(DriveSyncProblem.StorageQuotaExceeded.key, service.prefs.driveSyncProblem)
+
+            BackupTransportShadow.quotaExceeded = false
+            BackupTransportShadow.listFailure = GoogleAuthIOException(GoogleAuthException("AccountNotPresent"))
+            assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            assertTrue(service.prefs.isDriveAccountSignInRequired)
+            assertEquals(-1L, service.prefs.lastDriveSyncTime)
+            assertTrue(service.reportedErrors.isEmpty())
+        }
+    }
+
+    @Test
     fun failedFirstMergeCannotFallBackToOverwritingTheBackup() = runBackup {
         withUploadService { service ->
             service.prefs.lastDriveSyncTime = -1L
             BackupTransportShadow.downloadFailure = ConnectException("download failed")
             repeat(2) {
-                assertEquals(ListenableWorker.Result.failure(), service.doWork())
+                assertEquals(ListenableWorker.Result.retry(), service.doWork())
                 assertEquals(-1L, service.prefs.lastDriveSyncTime)
                 assertEquals(null, BackupTransportShadow.uploaded)
             }

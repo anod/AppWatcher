@@ -59,8 +59,8 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
         beforeSnapshot()
         if (driveId == null) {
-            if (db.apps().count(false) == 0) {
-                AppLog.i("No apps to back up", "GDriveSync")
+            if (db.apps().count(false) == 0 && db.tags().loadIds().isEmpty()) {
+                AppLog.i("No apps or tags to back up", "GDriveSync")
                 return@withContext
             }
             file.create()

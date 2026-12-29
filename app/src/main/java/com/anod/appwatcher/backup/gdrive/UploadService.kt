@@ -9,7 +9,12 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.google.api.client.http.HttpResponseException
 import info.anodsplace.applog.AppLog
+import java.io.IOException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import org.koin.core.component.KoinComponent
@@ -64,13 +69,17 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
             throw e
         } catch (e: Exception) {
             val recoverable = if (e is GDriveSync.SyncError) e.error else DriveService.extractUserRecoverableException(e)
-            if (recoverable == null) {
-                if (!driveSyncProblems.handle(e, TAG, session.generation)) {
-                    AppLog.e("UploadService::doWork - ${e.message}", e)
-                }
-            } else {
+            if (recoverable != null) {
                 AppLog.w("Upload requires interactive sign in", TAG)
                 driveSyncProblems.notifySignInRequired(session.generation)
+            } else if (!driveSyncProblems.handle(e, TAG, session.generation)) {
+                // KEEP folded local edits into this worker. Retry the full merge with WorkManager backoff.
+                if (e is GDriveSync.SyncError && e.isTransientTransferFailure()) {
+                    if (!driveSyncProblems.canRequestAuthorization(session.generation)) return Result.failure()
+                    AppLog.w("Retrying initial Drive merge after a network failure", TAG)
+                    return Result.retry()
+                }
+                AppLog.e("UploadService::doWork - ${e.message}", e)
             }
             return Result.failure()
         }
@@ -82,4 +91,11 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         }
         return Result.success()
     }
+}
+
+private fun GDriveSync.SyncError.isTransientTransferFailure(): Boolean = when (val error = cause) {
+    is HttpResponseException -> error.statusCode == 408 || error.statusCode == 429 || error.statusCode in 500..599
+    is SocketException, is SocketTimeoutException, is UnknownHostException -> true
+    is IOException -> error.message == "NetworkError"
+    else -> false
 }
