@@ -1,10 +1,8 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
-import android.text.format.Formatter
 import androidx.room.withTransaction
 import com.anod.appwatcher.backup.DbJsonReader
-import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.database.AppListTable
 import com.anod.appwatcher.database.AppTagsTable
 import com.anod.appwatcher.database.AppsDatabase
@@ -75,20 +73,7 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
             return@withContext
         }
 
-        val deletedTagIds = db.tags().loadDeletedIds()
-        val bytes = file.write(driveId, DbJsonWriter(), db)
-        AppLog.i("Uploaded ${Formatter.formatShortFileSize(context.actual, bytes)}", "GDriveSync")
-
-        AppLog.d("Clean locally deleted apps and tags")
-        val numRows = db.apps().cleanDeleted()
-        val numTags = db.appTags().clean()
-        AppTagsTable.Queries.clean(db)
-        val numDeletedTags = if (deletedTagIds.isNotEmpty()) {
-            db.tags().cleanDeleted(deletedTagIds)
-        } else {
-            0
-        }
-        AppLog.i("Cleaned $numRows locally deleted apps, $numTags tags, $numDeletedTags deleted tag records", "GDriveSync")
+        file.uploadAndClean(driveId, db, context, "GDriveSync")
     }
 
     companion object {

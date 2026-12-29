@@ -3,6 +3,7 @@ package com.anod.appwatcher.backup.gdrive
 import android.content.Context
 import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.entities.PackageRowPair
 import info.anodsplace.applog.AppLog
 import java.io.BufferedInputStream
 import java.io.File
@@ -33,6 +34,8 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
         val mimeType: String
     }
 
+    data class UploadedSnapshot(val bytes: Long, val deletedApps: List<PackageRowPair>)
+
     suspend fun getId(): String? {
         val list = driveClient.queryAppDataFiles(
             orderBy = "quotaBytesUsed desc",
@@ -47,10 +50,10 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
         return checkNotNull(list.files.first().id) { "Missing Drive file ID" }
     }
 
-    suspend fun write(driveId: String?, writer: DbJsonWriter, db: AppsDatabase): Long = withContext(Dispatchers.IO) {
+    suspend fun write(driveId: String?, writer: DbJsonWriter, db: AppsDatabase): UploadedSnapshot = withContext(Dispatchers.IO) {
         AppLog.i("Write full list to a temp file", "DriveIdFile")
         withTempFile { tempFile ->
-            FileWriter(tempFile).use { writer.write(it, db) }
+            val deletedApps = FileWriter(tempFile).use { writer.write(it, db) }
             ensureActive()
             val bytes = tempFile.length()
             BufferedInputStream(FileInputStream(tempFile)).use { inputStream ->
@@ -61,7 +64,7 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
                     driveClient.saveFile(driveId, file.mimeType, inputStream)
                 }
             }
-            bytes
+            UploadedSnapshot(bytes, deletedApps)
         }
     }
 

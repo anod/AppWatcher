@@ -407,6 +407,49 @@ class GDriveFailureTest {
     }
 
     @Test
+    fun removalDuringFirstUploadSurvivesAFullSyncBeforeTheFollowUp() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.remoteJson = REMOTE_BACKUP
+            BackupTransportShadow.onUpload = {
+                runBlocking {
+                    val app = checkNotNull(db.apps().loadApp("remote"))
+                    db.apps().updateStatus(app.rowId, App.STATUS_DELETED)
+                }
+            }
+            assertEquals(ListenableWorker.Result.success(), service.doWork())
+
+            BackupTransportShadow.onUpload = null
+            BackupTransportShadow.remoteJson = checkNotNull(BackupTransportShadow.uploaded).decodeToString()
+            assertEquals(App.STATUS_NORMAL, DbJsonReader().read(BackupTransportShadow.remoteJson.reader()).apps.single().status)
+            sync().doSync()
+
+            val merged = checkNotNull(BackupTransportShadow.uploaded).decodeToString()
+            assertEquals(App.STATUS_DELETED, DbJsonReader().read(merged.reader()).apps.single().status)
+            assertEquals(0, db.apps().count(true))
+        }
+    }
+
+    @Test
+    fun uploadOnlyKeepsAppsRewatchedOrRemovedAfterSerialization() = runBackup {
+        insertDeletionRecords()
+        GDriveSync.insertRemoteItems(REMOTE_BACKUP.reader(), db)
+        val rewatched = checkNotNull(db.apps().loadApp("deleted"))
+        val removed = checkNotNull(db.apps().loadApp("remote"))
+        BackupTransportShadow.onUpload = {
+            runBlocking {
+                db.apps().updateStatus(rewatched.rowId, App.STATUS_NORMAL)
+                db.apps().updateStatus(removed.rowId, App.STATUS_DELETED)
+            }
+        }
+
+        upload().doUploadInBackground()
+
+        assertEquals(App.STATUS_NORMAL, db.apps().loadApp("deleted")?.status)
+        assertEquals(App.STATUS_DELETED, db.apps().loadApp("remote")?.status)
+    }
+
+    @Test
     fun firstBackupCreatesAFileForActiveTagsWithoutWatchedApps() = runBackup {
         withUploadService { service ->
             service.prefs.lastDriveSyncTime = -1L
@@ -608,7 +651,7 @@ class GDriveFailureTest {
         BackupJsonWriterShadow.evictCache = true
         val file = existingFile()
 
-        val bytes = file.write(FILE_ID, DbJsonWriter(), db)
+        val bytes = file.write(FILE_ID, DbJsonWriter(), db).bytes
 
         assertTrue("Serialized cache file was lost before upload (${BackupJsonWriterShadow.evictedFiles} files evicted)", bytes > 0)
         assertNotNull(BackupTransportShadow.uploaded)
@@ -755,7 +798,7 @@ class GDriveFailureTest {
         insertDeletionRecords()
         val tagId = db.tags().insert("Kept", Tag.DEFAULT_COLOR).toInt()
         val file = existingFile()
-        val bytes = file.write(FILE_ID, DbJsonWriter(), db)
+        val bytes = file.write(FILE_ID, DbJsonWriter(), db).bytes
         BackupTransportShadow.remoteJson = String(BackupTransportShadow.uploaded!!, Charsets.UTF_8)
         assertTrue("Unexpected upload payload: ${BackupTransportShadow.remoteJson.take(100)}",
             BackupTransportShadow.remoteJson.startsWith("{\"apps\":"))
