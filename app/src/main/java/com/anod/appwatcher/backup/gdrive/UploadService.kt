@@ -50,6 +50,10 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
 
             WorkManager.getInstance(context).enqueueUniqueWork(TAG, policy, request)
         }
+
+        internal fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(TAG)
+        }
     }
 
     override suspend fun doWork(): Result {
@@ -59,12 +63,15 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
         val observer = get<UploadServiceContentObserver>()
         var snapshotRevision: Long? = null
         try {
-            // A queued upload can run before scheduled maintenance after an account change.
-            if (session.lastSyncTime == -1L) {
-                get<GDriveSync> { parametersOf(session.account) }.doSync { snapshotRevision = observer.revision }
-            } else {
-                get<GDriveUpload> { parametersOf(session.account) }.doUploadInBackground()
+            val completed = driveSyncProblems.runSync(session) { account ->
+                // A queued upload can run before scheduled maintenance after an account change.
+                if (session.lastSyncTime == -1L) {
+                    get<GDriveSync> { parametersOf(account) }.doSync { snapshotRevision = observer.revision }
+                } else {
+                    get<GDriveUpload> { parametersOf(account) }.doUploadInBackground()
+                }
             }
+            if (!completed) return Result.failure()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -75,7 +82,7 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
             } else if (!driveSyncProblems.handle(e, TAG, session.generation)) {
                 // KEEP folded local edits into this worker. Retry the full merge with WorkManager backoff.
                 if (e is GDriveSync.SyncError && e.isTransientTransferFailure()) {
-                    if (!driveSyncProblems.canRequestAuthorization(session.generation)) return Result.failure()
+                    if (!driveSyncProblems.isSessionActive(session.generation)) return Result.failure()
                     AppLog.w("Retrying initial Drive merge after a network failure", TAG)
                     return Result.retry()
                 }
@@ -84,9 +91,8 @@ class UploadService(appContext: Context, params: WorkerParameters) : CoroutineWo
             return Result.failure()
         }
 
-        val current = driveSyncProblems.syncSucceeded(session.generation)
         // KEEP coalesced changes during the merge, including edits too late for the outgoing file.
-        if (current && snapshotRevision != null && snapshotRevision != observer.revision) {
+        if (snapshotRevision != null && snapshotRevision != observer.revision) {
             observer.schedule(ExistingWorkPolicy.APPEND_OR_REPLACE)
         }
         return Result.success()

@@ -428,14 +428,20 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun turningDriveSyncOffStoresTheChoiceWithoutProgress() {
-        preferences.isDriveSyncEnabled = true
+    fun turningDriveSyncOffCancelsTheQueuedMergeAndStopsProgress() {
         start()
+        send(SettingsViewEvent.GDriveSyncToggle(true))
+        finishSelection(DriveSignInResult.Connected(driveAccount))
+        val queued = scheduledDriveUploads().single()
+        assertEquals(WorkInfo.State.ENQUEUED, queued.state)
 
         send(SettingsViewEvent.GDriveSyncToggle(false))
 
         assertFalse(preferences.isDriveSyncEnabled)
         assertFalse(viewModel.viewStates.value.isProgressVisible)
+        awaitUntil("the pending Drive merge to be cancelled") {
+            scheduledDriveUploads().any { it.id == queued.id && it.state == WorkInfo.State.CANCELLED }
+        }
     }
 
     @Test

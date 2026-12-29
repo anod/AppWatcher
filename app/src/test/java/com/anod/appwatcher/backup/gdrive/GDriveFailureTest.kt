@@ -120,6 +120,7 @@ class GDriveFailureTest {
         BackupCredentialShadow.accounts.clear()
         BackupCredentialShadow.stall = false
         BackupJsonWriterShadow.cacheDir = context.cacheDir
+        BackupJsonWriterShadow.onSnapshot = null
         BackupJsonWriterShadow.evictCache = false
         BackupJsonWriterShadow.otherEvictionDir = null
         BackupJsonWriterShadow.evictedFiles = 0
@@ -306,6 +307,72 @@ class GDriveFailureTest {
             // Later local edits can use the upload-only path.
             BackupTransportShadow.downloadFailure = ConnectException("unexpected second download")
             assertEquals(ListenableWorker.Result.success(), service.doWork())
+        }
+    }
+
+    @Test
+    fun disablingBackupDuringTheFirstDownloadPreventsImportAndUpload() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.remoteJson = REMOTE_BACKUP
+            BackupTransportShadow.onDownload = service.problems::disable
+
+            val result = service.doWork()
+
+            assertFalse(service.prefs.isDriveSyncEnabled)
+            assertEquals(0, db.apps().count(true))
+            assertTrue(db.tags().load().isEmpty())
+            assertEquals(null, BackupTransportShadow.uploaded)
+            assertEquals(ListenableWorker.Result.failure(), result)
+            assertTrue(service.reportedErrors.isEmpty())
+            assertNoStagingFiles()
+        }
+    }
+
+    @Test
+    fun disablingBackupAfterReadingRemoteAppsRollsBackTheWholeImport() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            BackupTransportShadow.remoteJson = REMOTE_BACKUP
+            val previousLogger = AppLog.logger
+            AppLog.logger = object : AppLog.Logger {
+                override fun println(priority: Int, tag: String, msg: String) {
+                    previousLogger.println(priority, tag, msg)
+                    if (msg.contains("Read from remote 1 apps")) service.problems.disable()
+                }
+            }
+            try {
+                assertEquals(ListenableWorker.Result.failure(), service.doWork())
+            } finally {
+                AppLog.logger = previousLogger
+            }
+
+            assertFalse(service.prefs.isDriveSyncEnabled)
+            assertEquals(0, db.apps().count(true))
+            assertTrue(db.tags().load().isEmpty())
+            assertEquals(null, BackupTransportShadow.uploaded)
+            assertTrue(service.reportedErrors.isEmpty())
+            assertNoStagingFiles()
+        }
+    }
+
+    @Test
+    fun replacingTheAccountAfterSerializationDoesNotUploadTheOldSnapshot() = runBackup {
+        withUploadService { service ->
+            service.prefs.lastDriveSyncTime = -1L
+            val next = Account("replacement@example.invalid", "com.google")
+            BackupJsonWriterShadow.onSnapshot = {
+                service.problems.accountSelected(service.problems.beginAccountSelection(), next)
+            }
+
+            val result = service.doWork()
+
+            assertEquals(next, service.prefs.driveAccount)
+            assertEquals(null, BackupTransportShadow.uploaded)
+            assertEquals(-1L, service.prefs.lastDriveSyncTime)
+            assertEquals(ListenableWorker.Result.failure(), result)
+            assertTrue(service.reportedErrors.isEmpty())
+            assertNoStagingFiles()
         }
     }
 
@@ -804,6 +871,8 @@ class GDriveFailureTest {
     }
 
     private companion object {
+        const val REMOTE_BACKUP = """{"apps":[{"id":"remote","packageName":"remote.package"}],"tags":[{"id":73,"name":"remote","color":1}]}"""
+
         // Long enough to reach the stalled transfer, far shorter than the stall itself.
         const val STALL_BOUND_MILLIS = 3_000L
     }
@@ -832,6 +901,7 @@ class BackupTransportShadow {
         var remoteExists = true
         var stall: Stall? = null
         var uploaded: ByteArray? = null
+        var onDownload: (() -> Unit)? = null
         var onUpload: (() -> Unit)? = null
         var remoteJson = """{"apps":[],"tags":[]}"""
 
@@ -847,6 +917,7 @@ class BackupTransportShadow {
             stallStartedAt = 0L
             connectionsOpen.clear()
             uploaded = null
+            onDownload = null
             onUpload = null
             remoteJson = """{"apps":[],"tags":[]}"""
         }
@@ -896,6 +967,7 @@ class BackupTransportShadow {
 
             override fun connect() {
                 if (isDownload) downloadFailure?.let { throw it }
+                if (isDownload) onDownload?.invoke()
                 if (isUpload) uploadFailure?.let { throw it }
                 if (!isDownload && !isUpload) listFailure?.let { throw it }
                 if (isUpload && !isInitiation) {
@@ -1016,6 +1088,7 @@ class BackupJsonWriterShadow {
     @Implementation
     fun close() {
         Shadow.directlyOn<Unit, JsonWriter>(writer, JsonWriter::class.java, "close")
+        onSnapshot?.invoke()
         if (evictCache) {
             listOfNotNull(cacheDir, otherEvictionDir).forEach { dir ->
                 dir.listFiles()?.filter { it.name.startsWith(AppListFile.fileName) }?.forEach {
@@ -1028,6 +1101,7 @@ class BackupJsonWriterShadow {
 
     companion object {
         lateinit var cacheDir: File
+        var onSnapshot: (() -> Unit)? = null
         var evictCache = false
         var otherEvictionDir: File? = null
         var evictedFiles = 0

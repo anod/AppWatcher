@@ -22,17 +22,19 @@ class UploadServiceContentObserver(private val context: Context, private val pre
     internal val revision: Long get() = changes.get()
 
     override fun onInvalidated(tables: Set<String>) {
-        if (!prefs.isDriveSyncEnabled || prefs.isDriveAccountSignInRequired) {
-            return
-        }
-
         changes.incrementAndGet()
-        AppLog.d("Schedule GDrive upload for $tables")
         // The first merge writes remote rows to Room. Do not let those writes cancel their own worker.
         schedule(if (prefs.lastDriveSyncTime == -1L) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE)
     }
 
+    // A late invalidation or follow-up must not enqueue more work after cancellation.
+    @Synchronized
     internal fun schedule(policy: ExistingWorkPolicy) {
+        if (!prefs.isDriveSyncEnabled || prefs.isDriveAccountSignInRequired) return
+        AppLog.d("Schedule GDrive upload: $policy")
         UploadService.schedule(prefs.isWifiOnly, prefs.isRequiresCharging, policy, context)
     }
+
+    @Synchronized
+    internal fun cancel() = UploadService.cancel(context)
 }

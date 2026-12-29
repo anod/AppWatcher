@@ -13,6 +13,7 @@ import java.io.FileWriter
 import java.io.IOException
 import java.io.Reader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -69,6 +70,7 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
         AppLog.i("Write full list to a temp file", "DriveIdFile")
         withTempFile { tempFile ->
             FileWriter(tempFile).use { writer.write(it, db) }
+            ensureActive()
             val bytes = tempFile.length()
             BufferedInputStream(FileInputStream(tempFile)).use { inputStream ->
                 AppLog.i("Save temp file to drive", "DriveIdFile")
@@ -87,6 +89,7 @@ class DriveIdFile(private val file: FileDescription, private val driveClient: Dr
         withTempFile { tempFile ->
             AppLog.d("[GDrive] Read into temp $tempFile")
             FileOutputStream(tempFile).use { driveClient.readFile(driveId, it) }
+            ensureActive()
             FileReader(tempFile).use { onRead(it) }
         }
     }

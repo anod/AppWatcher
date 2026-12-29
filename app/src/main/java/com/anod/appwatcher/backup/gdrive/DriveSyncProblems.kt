@@ -16,6 +16,12 @@ import info.anodsplace.applog.AppLog
 import info.anodsplace.context.ApplicationContext
 import info.anodsplace.notification.NotificationManager
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 
 /** Drive failures caused by the user's Drive storage or device accounts; retrying cannot fix them. */
 internal enum class DriveSyncProblem(val key: String) {
@@ -53,6 +59,8 @@ class DriveSyncProblems(
     // UpdateCheck and UploadService can fail or succeed concurrently; keep each preference + notification update atomic.
     private val lock = Any()
     private var accountGeneration by preferences::driveAccountGeneration
+    private val transfers = mutableSetOf<Job>()
+    private class SessionEnded : CancellationException("Drive account session ended")
 
     /** Returns false when [error] is not a known user problem and should be reported as usual. */
     fun handle(error: Throwable, tag: String, generation: Int): Boolean {
@@ -65,6 +73,7 @@ class DriveSyncProblems(
             AppLog.w("Google Drive backup paused: ${problem.key}", tag)
             if (problem == DriveSyncProblem.AccountNotPresent) {
                 preferences.isDriveAccountSignInRequired = true
+                cancelTransfers()
             }
             notifyProblem(if (preferences.isDriveAccountSignInRequired) DriveSyncProblem.AccountNotPresent else problem)
         }
@@ -84,8 +93,39 @@ class DriveSyncProblems(
         DriveSyncSession(account, accountGeneration, preferences.lastDriveSyncTime)
     }
 
+    // Cancel just the Drive child, not the update check or other work that owns it.
+    internal suspend fun runSync(session: DriveSyncSession, transfer: suspend (Account) -> Unit): Boolean = try {
+        coroutineScope {
+            val job = coroutineContext.job
+            synchronized(lock) {
+                if (!isSessionActive(session.generation)) return@coroutineScope false
+                transfers += job
+            }
+            try {
+                transfer(session.account)
+                ensureActive()
+                syncSucceeded(session.generation)
+            } finally {
+                synchronized(lock) { transfers -= job }
+            }
+        }
+    } catch (_: SessionEnded) {
+        currentCoroutineContext().ensureActive()
+        false
+    }
+
+    private fun cancelTransfers() {
+        transfers.toList().forEach { it.cancel(SessionEnded()) }
+    }
+
+    private fun nextGeneration(): Int {
+        val generation = ++accountGeneration
+        cancelTransfers()
+        return generation
+    }
+
     fun syncSucceeded(generation: Int): Boolean = synchronized(lock) {
-        if (!canRequestAuthorization(generation)) return@synchronized false
+        if (!isSessionActive(generation)) return@synchronized false
         preferences.lastDriveSyncTime = System.currentTimeMillis()
         clear()
         true
@@ -93,21 +133,21 @@ class DriveSyncProblems(
 
     fun isCurrentSelection(request: Int): Boolean = synchronized(lock) { request == accountGeneration }
 
-    fun canRequestAuthorization(generation: Int): Boolean = synchronized(lock) {
+    fun isSessionActive(generation: Int): Boolean = synchronized(lock) {
         generation == accountGeneration && preferences.isDriveSyncEnabled && !preferences.isDriveAccountSignInRequired
     }
 
     fun notifySignInRequired(generation: Int) {
         synchronized(lock) {
-            if (canRequestAuthorization(generation)) notifyProblem(DriveSyncProblem.SignInRequired)
+            if (isSessionActive(generation)) notifyProblem(DriveSyncProblem.SignInRequired)
         }
     }
 
-    fun beginAccountSelection(): Int = synchronized(lock) { ++accountGeneration }
+    fun beginAccountSelection(): Int = synchronized(lock) { nextGeneration() }
 
     fun accountSelected(generation: Int, account: Account): Boolean = synchronized(lock) {
         if (generation != accountGeneration) return@synchronized false
-        accountGeneration++
+        nextGeneration()
         if (preferences.isDriveAccountSignInRequired || preferences.driveAccount != account) {
             preferences.lastDriveSyncTime = -1L
         }
@@ -120,7 +160,7 @@ class DriveSyncProblems(
 
     fun disable() {
         synchronized(lock) {
-            accountGeneration++
+            nextGeneration()
             preferences.isDriveSyncEnabled = false
             preferences.driveAccount = null
             clear()

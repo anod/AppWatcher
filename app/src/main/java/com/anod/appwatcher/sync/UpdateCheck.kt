@@ -897,11 +897,11 @@ class UpdateCheck internal constructor(
             try {
                 AppLog.i("Perform Google Drive sync", "UpdateCheck")
                 val completed = syncGDriveWithin(DRIVE_SYNC_TIMEOUT_MILLIS) {
-                    koin.get<GDriveSync> { parametersOf(session.account) }.doSync()
+                    driveSyncProblems.runSync(session) { account ->
+                        koin.get<GDriveSync> { parametersOf(account) }.doSync()
+                    }
                 }
-                if (completed) {
-                    driveSyncProblems.syncSucceeded(session.generation)
-                } else {
+                if (!completed) {
                     AppLog.e("Perform Google Drive sync timed out after ${DRIVE_SYNC_TIMEOUT_MILLIS}ms", "UpdateCheck")
                 }
             } catch (e: GDriveSync.SyncError) {

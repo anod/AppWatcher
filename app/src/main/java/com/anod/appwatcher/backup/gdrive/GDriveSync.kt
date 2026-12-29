@@ -2,6 +2,7 @@ package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
 import android.text.format.Formatter
+import androidx.room.withTransaction
 import com.anod.appwatcher.backup.DbJsonReader
 import com.anod.appwatcher.backup.DbJsonWriter
 import com.anod.appwatcher.database.AppListTable
@@ -16,6 +17,8 @@ import java.io.BufferedReader
 import java.io.Reader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -90,7 +93,8 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
     }
 
     companion object {
-        internal suspend fun insertRemoteItems(reader: Reader, db: AppsDatabase) = withContext(Dispatchers.IO) {
+        // Only the staged file is read here. Cancellation rolls back the whole import, not just the last row.
+        internal suspend fun insertRemoteItems(reader: Reader, db: AppsDatabase) = db.withTransaction {
             // Add missing remote entries
             val driveBufferedReader = BufferedReader(reader)
             val jsonReader = DbJsonReader()
@@ -104,15 +108,13 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
 
             jsonReader.read(driveBufferedReader, object : DbJsonReader.OnReadListener {
                 override suspend fun onAppRead(app: App, tags: List<String>) {
+                    currentCoroutineContext().ensureActive()
                     AppLog.d("[GDrive] Read app: " + app.packageName)
                     if (!currentIds.containsKey(app.packageName)) {
-                        AppListTable.Queries.insert(app, db)
+                        AppListTable.Queries.insertInTransaction(app, db)
                     }
                     tags.forEach {
-                        if (tagApps[it] == null) {
-                            tagApps[it] = mutableListOf()
-                        }
-                        tagApps[it]!!.add(app.appId)
+                        tagApps.getOrPut(it) { mutableListOf() }.add(app.appId)
                     }
                 }
 
@@ -139,6 +141,7 @@ class GDriveSync(private val googleAccount: Account, private val context: info.a
                     }
                 }
             })
+            currentCoroutineContext().ensureActive()
         }
 
         /**

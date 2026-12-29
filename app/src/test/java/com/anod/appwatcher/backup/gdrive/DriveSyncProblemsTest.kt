@@ -187,7 +187,7 @@ class DriveSyncProblemsTest {
 
         val chosen = Account("replacement@example.invalid", "com.google")
         assertTrue(problems.accountSelected(problems.beginAccountSelection(), chosen))
-        assertFalse(problems.canRequestAuthorization(old.generation))
+        assertFalse(problems.isSessionActive(old.generation))
         assertEquals(chosen, problems.session().account)
     }
 

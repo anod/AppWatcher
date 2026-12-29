@@ -221,7 +221,7 @@ class SettingsViewModel(private val savedState: SavedStateHandle) :
                 }
             }
             is SettingsViewEvent.GDriveAccountResult -> onDriveAccountResult(event)
-            is SettingsViewEvent.GDriveAuthorizationResult -> if (driveSyncProblems.canRequestAuthorization(event.generation)) {
+            is SettingsViewEvent.GDriveAuthorizationResult -> if (driveSyncProblems.isSessionActive(event.generation)) {
                 if (event.resultCode == Activity.RESULT_OK) {
                     driveSyncProblems.clear()
                     emitAction(showToastAction(resId = R.string.gdrive_connected))
@@ -246,7 +246,12 @@ class SettingsViewModel(private val savedState: SavedStateHandle) :
 
     private fun gDriveSyncToggle(checked: Boolean) {
         if (checked && viewState.driveAccountRequest != null) return
-        if (!checked) driveSyncProblems.disable()
+        if (!checked) {
+            driveSyncProblems.disable()
+            val observer = get<UploadServiceContentObserver>()
+            get<AppsDatabase>().invalidationTracker.removeObserver(observer)
+            observer.cancel()
+        }
         updateDriveRequest(if (checked) driveSyncProblems.beginAccountSelection() else null)
     }
 
@@ -260,7 +265,7 @@ class SettingsViewModel(private val savedState: SavedStateHandle) :
     }
 
     fun canLaunchDriveIntent(action: SettingsViewAction.GDriveErrorIntent): Boolean =
-        driveSyncProblems.canRequestAuthorization(action.generation)
+        driveSyncProblems.isSessionActive(action.generation)
 
     private fun onDriveAccountResult(event: SettingsViewEvent.GDriveAccountResult) {
         if (viewState.driveAccountRequest != event.request) return
@@ -298,14 +303,15 @@ class SettingsViewModel(private val savedState: SavedStateHandle) :
             try {
                 viewState = viewState.copy(isProgressVisible = true)
                 emitAction(showToastAction(resId = R.string.sync_start))
-                get<GDriveSync> { parametersOf(session.account) }.doSync()
-                driveSyncProblems.syncSucceeded(session.generation)
-                emitAction(showToastAction(resId = R.string.sync_finish))
+                val completed = driveSyncProblems.runSync(session) { account ->
+                    get<GDriveSync> { parametersOf(account) }.doSync()
+                }
+                if (completed) emitAction(showToastAction(resId = R.string.sync_finish))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GDriveSync.SyncError) {
                 val resolution = e.error?.intent
-                if (resolution != null && !driveSyncProblems.canRequestAuthorization(session.generation)) return@launch
+                if (!driveSyncProblems.isSessionActive(session.generation)) return@launch
                 emitAction(showToastAction(resId = R.string.sync_error))
                 if (resolution != null) {
                     AppLog.w("Google Drive sync requires interactive sign in", "SettingsViewModel")

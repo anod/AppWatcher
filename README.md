@@ -88,6 +88,7 @@ Drive app-data consent.
 After upgrading from legacy Google Sign-In, choose the Drive account once in Settings to resume
 backup. This account is stored only on the device and is independent of the Play Store account.
 The first backup after reconnecting merges the existing Drive copy before uploading local changes.
+Turning backup off cancels queued and in-progress Drive transfers without stopping app update checks.
 
 ## Local sync diagnostics
 

@@ -3,6 +3,7 @@ package com.anod.appwatcher.backup.gdrive
 import android.accounts.Account
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -49,10 +50,11 @@ class UploadServiceContentObserverTest {
     private fun uploads(): List<WorkInfo> = WorkManager.getInstance(app).getWorkInfosForUniqueWork("GDriveUpload").get()
 
     @Test
-    fun watchListChangesAreNotUploadedWhileDriveSyncIsOff() {
+    fun watchListChangesAndLateFollowUpsAreNotUploadedWhileDriveSyncIsOff() {
         preferences.isDriveSyncEnabled = false
 
         observer.onInvalidated(setOf(AppListTable.TABLE))
+        observer.schedule(ExistingWorkPolicy.APPEND_OR_REPLACE)
 
         assertTrue(uploads().isEmpty())
     }
