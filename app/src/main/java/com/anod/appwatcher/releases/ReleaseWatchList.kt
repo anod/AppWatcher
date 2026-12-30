@@ -40,11 +40,11 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
     @Volatile
     private var lastSearch: FeedResult.Loaded? = null
 
-    suspend fun search(repository: ReleaseRepository): App {
-        val releases = feed.load(repository)
-        val app = repository.toApp().withReleases(releases, initial = true)
+    suspend fun search(repository: ReleaseRepository): App = canonical(repository) { exact ->
+        val releases = feed.load(exact)
+        val app = exact.toApp().withReleases(releases, initial = true)
         lastSearch = FeedResult.Loaded(app, releases)
-        return app
+        app
     }
 
     suspend fun previewChanges(app: App): List<AppChange> {
@@ -62,7 +62,16 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
     }
 
-    suspend fun add(repository: ReleaseRepository): Boolean = add(repository.toApp()) { feed.load(repository) }
+    suspend fun add(repository: ReleaseRepository): Boolean = canonical(repository) { exact ->
+        add(exact.toApp()) { feed.load(exact) }
+    }
+
+    // Save the canonical id so a case variant cannot add a duplicate. Retry only once.
+    private suspend fun <T> canonical(repository: ReleaseRepository, action: suspend (ReleaseRepository) -> T): T = try {
+        action(repository)
+    } catch (e: ReleaseFeedMovedException) {
+        action(e.repository)
+    }
 
     suspend fun addAll(repositories: List<ReleaseRepository>): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->

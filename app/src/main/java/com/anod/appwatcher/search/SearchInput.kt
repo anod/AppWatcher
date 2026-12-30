@@ -4,6 +4,7 @@ import com.anod.appwatcher.releases.ReleaseRepository
 import com.anod.appwatcher.releases.isRepositoryInput
 import com.anod.appwatcher.releases.parseRepositories
 import com.anod.appwatcher.utils.playStorePackage
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -25,7 +26,9 @@ sealed interface SearchInput {
         data class Package(override val query: String) : PlayStore
     }
 
+    // Keep the serial name from before the rename so saved navigation state still restores.
     @Serializable
+    @SerialName("com.anod.appwatcher.search.SearchInput.GitHub")
     data class Repositories(val text: String) : Text
 
     @Serializable

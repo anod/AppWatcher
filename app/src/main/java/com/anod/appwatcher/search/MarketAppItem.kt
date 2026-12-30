@@ -69,7 +69,8 @@ fun MarketAppItem(
                 modifier = Modifier
                     .size(40.dp)
                     .padding(top = 8.dp),
-                placeholder = painterResource(id = R.drawable.ic_app_icon_placeholder)
+                placeholder = painterResource(id = R.drawable.ic_app_icon_placeholder),
+                error = painterResource(id = R.drawable.ic_app_icon_placeholder)
             )
 
             Column(

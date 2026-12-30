@@ -22,6 +22,9 @@ internal data class FeedRelease(val tag: String, val updated: Instant, val notes
 
 internal class ReleaseFeedHttpException(val statusCode: Int) : IOException("Release feed HTTP $statusCode")
 
+// GitLab redirects a path in a different case to the project's canonical path.
+internal class ReleaseFeedMovedException(val repository: ReleaseRepository) : IOException("Release feed moved")
+
 internal fun interface ReleaseFeed {
     suspend fun load(repository: ReleaseRepository): List<FeedRelease>
 }
@@ -37,15 +40,26 @@ internal class AtomReleaseFeed(client: OkHttpClient, cache: Cache) : ReleaseFeed
             override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
 
             override fun onResponse(call: Call, response: Response) {
-                continuation.resumeWith(runCatching { response.use { readFeed(it, repository.host) } })
+                continuation.resumeWith(runCatching { response.use { readFeed(it, repository) } })
             }
         })
     }
 
-    private fun readFeed(response: Response, host: ReleaseHost): List<FeedRelease> {
+    private fun readFeed(response: Response, repository: ReleaseRepository): List<FeedRelease> {
+        if (response.isRedirect) movedRepository(response, repository)?.let { throw ReleaseFeedMovedException(it) }
         if (!response.isSuccessful) throw ReleaseFeedHttpException(response.code)
         if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("Release feed too large")
-        return parseReleases(response.body.byteStream(), host)
+        return parseReleases(response.body.byteStream(), repository.host)
+    }
+
+    // Only accept a case change of the same GitLab project. Anything else stays an HTTP failure.
+    private fun movedRepository(response: Response, repository: ReleaseRepository): ReleaseRepository? {
+        if (repository.host != ReleaseHost.GitLab) return null
+        val location = response.header("Location")?.let(response.request.url::resolve) ?: return null
+        val moved = ReleaseRepository.parse(location.toString()) ?: return null
+        return moved.takeIf {
+            it.host == repository.host && it.name != repository.name && it.name.equals(repository.name, ignoreCase = true)
+        }
     }
 }
 

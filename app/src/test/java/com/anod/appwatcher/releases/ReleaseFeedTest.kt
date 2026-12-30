@@ -34,9 +34,13 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import okhttp3.Cache
 import okhttp3.Call
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -268,6 +272,49 @@ class ReleaseFeedTest {
         val feed = parseReleases(xml.substringBefore("  <entry><id>tag:").plus("</feed>").byteInputStream(), ReleaseHost.GitLab)
         assertEquals(listOf("v1/beta"), feed.map { it.tag })
         assertEquals("<p>Notes</p>", feed.single().notes)
+    }
+
+    @Test
+    fun gitLabCaseRedirectsResolveOnlyToTheSameProject() = runBlocking {
+        var location = "https://gitlab.com/droiddeck/DroidDeck/-/releases.atom"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(301).message("Moved Permanently")
+                .header("Location", location).body("".toResponseBody()).build()
+        }.build()
+        Cache(harness.context.cacheDir.resolve("test-redirects"), 1024L).use { cache ->
+            val feed = AtomReleaseFeed(client, cache)
+            val variant = requireNotNull(ReleaseRepository.parse("https://gitlab.com/droiddeck/droiddeck"))
+            val moved = assertThrows(ReleaseFeedMovedException::class.java) { runBlocking { feed.load(variant) } }
+            assertEquals("gitlab:droiddeck/DroidDeck", moved.repository.id)
+            for (other in listOf("https://gitlab.com/other/project/-/releases.atom", "https://example.org/droiddeck/DroidDeck/-/releases.atom")) {
+                location = other
+                val error = assertThrows(ReleaseFeedHttpException::class.java) { runBlocking { feed.load(variant) } }
+                assertEquals(301, error.statusCode)
+            }
+        }
+    }
+
+    @Test
+    fun gitLabCaseVariantsSearchAndWatchTheCanonicalProjectOnce() = runBlocking {
+        val canonical = requireNotNull(ReleaseRepository.parse("https://gitlab.com/droiddeck/DroidDeck"))
+        val variant = requireNotNull(ReleaseRepository.parse("https://gitlab.com/droiddeck/droiddeck"))
+        val watchList = ReleaseWatchList(db) {
+            if (it.id != canonical.id) throw ReleaseFeedMovedException(canonical)
+            releases
+        }
+        assertEquals(canonical.id, watchList.search(variant).appId)
+        assertTrue(watchList.add(variant))
+        assertFalse(watchList.add(variant))
+        val looping = ReleaseWatchList(db) { throw ReleaseFeedMovedException(variant) }
+        assertThrows(ReleaseFeedMovedException::class.java) { runBlocking { looping.search(canonical) } }
+        assertEquals(null, db.apps().loadApp(variant.id))
+        assertEquals(canonical.id, db.apps().loadApp(canonical.id)?.appId)
+    }
+
+    @Test
+    fun repositorySearchRestoresNavigationStateSavedBeforeTheRename() {
+        val saved = """{"type":"com.anod.appwatcher.search.SearchInput.GitHub","text":"Owner/Project"}"""
+        assertEquals(SearchInput.Repositories("Owner/Project"), Json.decodeFromString<SearchInput>(saved))
     }
 
     @Test
