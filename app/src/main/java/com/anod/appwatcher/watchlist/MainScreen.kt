@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenuItem
@@ -16,7 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
@@ -27,6 +31,7 @@ import androidx.navigation3.runtime.NavKey
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.accounts.AccountSelectionResult
+import com.anod.appwatcher.backup.gdrive.DriveBackupAction
 import com.anod.appwatcher.backup.gdrive.DriveBackupDialog
 import com.anod.appwatcher.backup.gdrive.DriveBackupEvent
 import com.anod.appwatcher.backup.gdrive.DriveBackupPromptViewModel
@@ -81,6 +86,24 @@ fun MainScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (N
 
     val accountSelectionRequest = rememberLauncherForActivityResult(AccountSelectionRequest()) {
         mainViewModel.handleEvent(MainViewEvent.SetAccount(it))
+    }
+
+    var driveAuthorizationGeneration by rememberSaveable { mutableStateOf<Int?>(null) }
+    val driveAuthorizationRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        val generation = driveAuthorizationGeneration ?: return@rememberLauncherForActivityResult
+        driveAuthorizationGeneration = null
+        driveBackupViewModel.handleEvent(DriveBackupEvent.AuthorizationResult(generation, it.resultCode))
+    }
+
+    LaunchedEffect(driveBackupViewModel) {
+        driveBackupViewModel.viewActions.collect { action ->
+            when (action) {
+                is DriveBackupAction.Authorize -> if (driveBackupViewModel.canAuthorize(action)) {
+                    driveAuthorizationGeneration = action.generation
+                    driveAuthorizationRequest.launch(action.intent)
+                }
+            }
+        }
     }
 
     LaunchedEffect(mainViewModel) {

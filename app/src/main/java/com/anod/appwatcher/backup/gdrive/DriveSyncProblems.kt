@@ -154,6 +154,7 @@ class DriveSyncProblems(
         preferences.driveAccount = account
         preferences.isDriveAccountSignInRequired = false
         preferences.isDriveSyncEnabled = true
+        clearLegacyDriveAccount(context.actual)
         clear()
         true
     }
@@ -201,17 +202,26 @@ class DriveSyncProblems(
         .setContentIntent(PendingIntent.getActivity(context.actual, requestCode, intent, PendingIntent.FLAG_IMMUTABLE))
         .build()
 
+    // After the Drive sign-in update the account is not missing; backup needs a new sign-in.
     private val DriveSyncProblem.title: Int
         get() = when (this) {
             DriveSyncProblem.StorageQuotaExceeded, DriveSyncProblem.SignInRequired -> R.string.google_drive_sync_failed
-            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_account_not_found
+            DriveSyncProblem.AccountNotPresent -> if (preferences.isDriveAccountUpdateRequired) {
+                R.string.google_drive_sign_in_again_title
+            } else {
+                R.string.google_drive_account_not_found
+            }
         }
 
     private val DriveSyncProblem.message: Int
         get() = when (this) {
             DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_storage_full
             DriveSyncProblem.SignInRequired -> R.string.google_drive_sync_action
-            DriveSyncProblem.AccountNotPresent -> R.string.google_drive_backup_paused_action
+            DriveSyncProblem.AccountNotPresent -> if (preferences.isDriveAccountUpdateRequired) {
+                R.string.google_drive_sign_in_again_message
+            } else {
+                R.string.google_drive_backup_paused_action
+            }
         }
 
     private fun DriveSyncProblem.resolution(): Intent = when (this) {

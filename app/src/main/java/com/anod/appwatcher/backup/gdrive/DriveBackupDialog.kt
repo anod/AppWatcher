@@ -31,9 +31,9 @@ internal fun DriveBackupDialog(prompt: DriveBackupPrompt, onEvent: (DriveBackupE
             key(prompt.request) {
                 DriveAccountPicker(account = prompt.account) { onEvent(DriveBackupEvent.AccountResult(prompt.request, it)) }
             }
-            ProgressDialog(message = R.string.google_drive_signing_in, onHide = null)
+            ProgressDialog(message = R.string.google_drive_signing_in, action = android.R.string.cancel, onAction = { onEvent(DriveBackupEvent.Dismiss) })
         }
-        is DriveBackupPrompt.BackingUp -> ProgressDialog(message = R.string.google_drive_backing_up, onHide = { onEvent(DriveBackupEvent.Dismiss) })
+        is DriveBackupPrompt.BackingUp -> ProgressDialog(message = R.string.google_drive_backing_up, action = R.string.hide, onAction = { onEvent(DriveBackupEvent.Dismiss) })
         is DriveBackupPrompt.Connected -> ConnectedDialog(prompt, onEvent)
     }
 }
@@ -103,9 +103,9 @@ private fun ConnectedDialog(prompt: DriveBackupPrompt.Connected, onEvent: (Drive
 }
 
 @Composable
-private fun ProgressDialog(@StringRes message: Int, onHide: (() -> Unit)?) {
+private fun ProgressDialog(@StringRes message: Int, @StringRes action: Int, onAction: () -> Unit) {
     AlertDialog(
-        onDismissRequest = { onHide?.invoke() },
+        onDismissRequest = onAction,
         text = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
@@ -113,7 +113,7 @@ private fun ProgressDialog(@StringRes message: Int, onHide: (() -> Unit)?) {
             }
         },
         confirmButton = {
-            if (onHide != null) TextButton(onClick = onHide) { Text(stringResource(R.string.hide)) }
+            TextButton(onClick = onAction) { Text(stringResource(action)) }
         }
     )
 }

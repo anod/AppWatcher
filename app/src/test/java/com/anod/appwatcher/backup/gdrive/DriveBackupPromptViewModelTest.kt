@@ -1,14 +1,17 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.anod.appwatcher.R
@@ -16,6 +19,7 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
+import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.auth.api.signin.internal.Storage
@@ -28,7 +32,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -131,6 +139,7 @@ class DriveBackupPromptViewModelTest {
         assertEquals(legacy, preferences.driveAccount)
         assertFalse(preferences.isDriveAccountSignInRequired)
         assertTrue(preferences.isDriveSyncEnabled)
+        assertEquals(null, legacyDriveAccount(app))
 
         send(DriveBackupEvent.Dismiss)
         send(DriveBackupEvent.Check)
@@ -171,7 +180,58 @@ class DriveBackupPromptViewModelTest {
             prompt
         )
         assertTrue(preferences.isDriveAccountSignInRequired)
-        assertTrue(scheduledUploads().isEmpty())
+    }
+
+    @Test
+    fun firstBackupAsksForDriveAccessAndBacksUpOnceAllowed() {
+        sync = { throw GDriveSync.SyncError(UserRecoverableAuthException("NeedPermission", Intent("consent")), IOException("NeedPermission")) }
+        start()
+        send(DriveBackupEvent.Check)
+        connect(legacy, DriveSignInResult.Connected(legacy))
+
+        val authorize = runBlocking { withTimeout(5_000) { viewModel.viewActions.first() } } as DriveBackupAction.Authorize
+        assertEquals("consent", authorize.intent.action)
+        assertTrue(viewModel.canAuthorize(authorize))
+        assertEquals(DriveBackupPrompt.BackingUp(legacy), prompt)
+
+        send(DriveBackupEvent.AuthorizationResult(authorize.generation, Activity.RESULT_CANCELED))
+        assertEquals(DriveBackupPrompt.Connected(legacy, error = R.string.google_drive_sync_failed), prompt)
+
+        sync = { synced += it }
+        send(DriveBackupEvent.AuthorizationResult(authorize.generation, Activity.RESULT_OK))
+        assertEquals(listOf(legacy), synced)
+        assertEquals(DriveBackupPrompt.Connected(legacy, error = null), prompt)
+    }
+
+    @Test
+    fun cancelledSignInIgnoresItsLateResult() {
+        start()
+        send(DriveBackupEvent.Check)
+        send(DriveBackupEvent.Connect(legacy))
+        val request = request()
+
+        send(DriveBackupEvent.Dismiss)
+        send(DriveBackupEvent.AccountResult(request, DriveSignInResult.Connected(legacy)))
+
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy, error = null), prompt)
+        assertTrue(synced.isEmpty())
+        assertTrue(preferences.isDriveAccountSignInRequired)
+        start()
+        assertEquals(DriveBackupPrompt.Hidden, prompt)
+    }
+
+    @Test
+    fun firstBackupStaysQueuedWhenTheScreenCloses() {
+        sync = { awaitCancellation() }
+        start()
+        send(DriveBackupEvent.Check)
+        connect(legacy, DriveSignInResult.Connected(legacy))
+        assertEquals(DriveBackupPrompt.BackingUp(legacy), prompt)
+
+        viewModelStore.clear()
+        idle()
+
+        assertEquals(listOf(WorkInfo.State.ENQUEUED), scheduledUploads().map { it.state })
     }
 
     @Test

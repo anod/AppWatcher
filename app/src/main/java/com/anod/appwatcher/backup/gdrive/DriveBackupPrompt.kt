@@ -1,7 +1,9 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
@@ -48,8 +50,14 @@ internal sealed interface DriveBackupEvent {
     /** Authorizes [account], or lets the user pick one when it is null. */
     class Connect(val account: Account?) : DriveBackupEvent
     class AccountResult(val request: Int, val result: DriveSignInResult) : DriveBackupEvent
+    class AuthorizationResult(val generation: Int, val resultCode: Int) : DriveBackupEvent
     data object Retry : DriveBackupEvent
     data object Dismiss : DriveBackupEvent
+}
+
+internal sealed interface DriveBackupAction {
+    /** Asks the user to allow Drive access for the first backup; the result is matched to [generation]. */
+    class Authorize(val intent: Intent, val generation: Int) : DriveBackupAction
 }
 
 private const val TAG = "DriveBackupPrompt"
@@ -58,7 +66,7 @@ private const val REQUEST_ACCOUNT = "driveBackupRequestAccount"
 
 /** Resumes paused Drive backup in place: proposes the account, connects it and confirms with a first backup. */
 internal class DriveBackupPromptViewModel(private val savedState: SavedStateHandle) :
-    BaseFlowViewModel<DriveBackupPrompt, DriveBackupEvent, Nothing>(), KoinComponent {
+    BaseFlowViewModel<DriveBackupPrompt, DriveBackupEvent, DriveBackupAction>(), KoinComponent {
     private val context: Context by inject()
     private val prefs: Preferences by inject()
     private val driveSyncProblems: DriveSyncProblems by inject()
@@ -85,7 +93,8 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
             DriveBackupEvent.Check -> check()
             is DriveBackupEvent.Connect -> connect(event.account)
             is DriveBackupEvent.AccountResult -> onAccountResult(event.request, event.result)
-            DriveBackupEvent.Retry -> (viewState as? DriveBackupPrompt.Connected)?.let { backUp(it.account) }
+            is DriveBackupEvent.AuthorizationResult -> onAuthorizationResult(event.generation, event.resultCode)
+            DriveBackupEvent.Retry -> if (viewState is DriveBackupPrompt.Connected) backUp()
             DriveBackupEvent.Dismiss -> dismiss()
         }
     }
@@ -129,7 +138,9 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
         viewState = when (result) {
             is DriveSignInResult.Connected -> if (driveSyncProblems.accountSelected(request, result.account)) {
                 observer.observe(database.invalidationTracker)
-                backUp(result.account)
+                // Queued so the first backup still happens if this screen or process goes away before it finishes.
+                observer.schedule(ExistingWorkPolicy.REPLACE)
+                backUp()
                 return
             } else {
                 paused(null)
@@ -142,31 +153,32 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
         }
     }
 
-    private fun backUp(account: Account) {
+    private fun backUp() {
         val session = driveSyncProblems.syncSession(TAG)
         if (session == null) {
             viewState = paused(null)
             return
         }
-        viewState = DriveBackupPrompt.BackingUp(account)
+        viewState = DriveBackupPrompt.BackingUp(session.account)
         viewModelScope.launch {
             viewState = try {
                 if (driveSyncProblems.runSync(session, driveBackupSync::sync)) {
-                    DriveBackupPrompt.Connected(account, null)
+                    DriveBackupPrompt.Connected(session.account, null)
                 } else {
                     paused(null)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                backUpFailed(account, session, e)
+                backUpFailed(session, e)
             }
         }
     }
 
-    private fun backUpFailed(account: Account, session: DriveSyncSession, error: Exception): DriveBackupPrompt {
+    private fun backUpFailed(session: DriveSyncSession, error: Exception): DriveBackupPrompt {
         val problem = DriveSyncProblem.from(error)
-        if (error is GDriveSync.SyncError && error.error != null) {
+        val resolution = (error as? GDriveSync.SyncError)?.error?.intent
+        if (resolution != null) {
             AppLog.w("First Google Drive backup requires interactive sign in", TAG)
         } else if (!driveSyncProblems.handle(error, TAG, session.generation)) {
             AppLog.e(error)
@@ -174,13 +186,28 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
         if (!driveSyncProblems.isSessionActive(session.generation)) {
             return paused(if (problem == DriveSyncProblem.AccountNotPresent) R.string.google_drive_account_not_found else null)
         }
+        if (resolution != null) {
+            emitAction(DriveBackupAction.Authorize(resolution, session.generation))
+            return DriveBackupPrompt.BackingUp(session.account)
+        }
         observer.schedule(ExistingWorkPolicy.KEEP)
         val message = when {
             problem == DriveSyncProblem.StorageQuotaExceeded -> R.string.google_drive_storage_full
             !network.isNetworkAvailable -> R.string.check_connection
             else -> R.string.google_drive_sync_failed
         }
-        return DriveBackupPrompt.Connected(account, message)
+        return DriveBackupPrompt.Connected(session.account, message)
+    }
+
+    fun canAuthorize(action: DriveBackupAction.Authorize): Boolean = driveSyncProblems.isSessionActive(action.generation)
+
+    private fun onAuthorizationResult(generation: Int, resultCode: Int) {
+        val account = prefs.driveAccount
+        when {
+            account == null || !driveSyncProblems.isSessionActive(generation) -> viewState = paused(null)
+            resultCode == Activity.RESULT_OK -> backUp()
+            else -> viewState = DriveBackupPrompt.Connected(account, R.string.google_drive_sync_failed)
+        }
     }
 
     private fun dismiss() {
@@ -189,9 +216,14 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
                 prefs.isDriveAccountPromptDismissed = true
                 viewState = DriveBackupPrompt.Hidden
             }
+            // A late chooser result no longer matches a request and is ignored.
+            is DriveBackupPrompt.Connecting -> {
+                updateRequest(null, null)
+                viewState = paused(null)
+            }
             // The first backup keeps running and shows its result when it finishes.
             is DriveBackupPrompt.BackingUp, is DriveBackupPrompt.Connected -> viewState = DriveBackupPrompt.Hidden
-            DriveBackupPrompt.Hidden, is DriveBackupPrompt.Connecting -> Unit
+            DriveBackupPrompt.Hidden -> Unit
         }
     }
 }

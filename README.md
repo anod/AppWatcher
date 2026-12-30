@@ -88,7 +88,8 @@ Drive app-data consent.
 After upgrading from legacy Google Sign-In, the main screen asks to sign in to Google Drive again and
 shows the account remembered by Google Sign-In. Signing in with it, or choosing another account,
 resumes backup in place and runs a first backup to confirm it worked; Settings offers the same account
-choice. This account is stored only on the device and is independent of the Play Store account.
+choice, and the account remembered by Google Sign-In is then forgotten. This account is stored only on the
+device and is independent of the Play Store account.
 The first backup after reconnecting merges the existing Drive copy before uploading local changes.
 Turning backup off cancels queued and in-progress Drive transfers without stopping app update checks.
 

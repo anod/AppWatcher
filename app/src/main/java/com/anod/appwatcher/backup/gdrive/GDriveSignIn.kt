@@ -61,6 +61,9 @@ sealed interface DriveSignInResult {
  */
 internal fun legacyDriveAccount(context: Context): Account? = Storage.getInstance(context).savedDefaultGoogleSignInAccount?.account
 
+/** Forgets the legacy account once a Drive account is chosen, so it is not proposed again, e.g. after a device transfer. */
+internal fun clearLegacyDriveAccount(context: Context) = Storage.getInstance(context).clear()
+
 internal fun driveAuthorizationRequest(account: Account): AuthorizationRequest = AuthorizationRequest.builder()
     .setAccount(account)
     .setRequestedScopes(listOf(Scope(DriveScopes.DRIVE_APPDATA)))
