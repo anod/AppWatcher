@@ -33,8 +33,8 @@ import com.anod.appwatcher.database.entities.fillBlankMetadata
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.database.entities.webUrl
-import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.preferences.SelectedTheme
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.tags.TagSnackbarAppInfo
 import com.anod.appwatcher.utils.AppIconLoader
@@ -124,15 +124,15 @@ data class DetailsState(
     val canWatch: Boolean
         get() = when (source) {
             AppSource.PlayStore -> document != null
-            AppSource.GitHub -> true
+            AppSource.ReleaseFeed -> true
         }
 }
 
 private sealed interface DetailsSource {
     data object PlayStore : DetailsSource
-    sealed class GitHub(val app: App) : DetailsSource {
-        class Watch(app: App) : GitHub(app)
-        class Preview(app: App) : GitHub(app)
+    sealed class ReleaseFeed(val app: App) : DetailsSource {
+        class Watch(app: App) : ReleaseFeed(app)
+        class Preview(app: App) : ReleaseFeed(app)
     }
 }
 
@@ -184,10 +184,10 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
 
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
-    private val gitHubWatchList: GitHubWatchList by inject()
+    private val releaseWatchList: ReleaseWatchList by inject()
     private val source = when (app.source) {
         AppSource.PlayStore -> DetailsSource.PlayStore
-        AppSource.GitHub -> if (app.rowId == -1) DetailsSource.GitHub.Preview(app) else DetailsSource.GitHub.Watch(app)
+        AppSource.ReleaseFeed -> if (app.rowId == -1) DetailsSource.ReleaseFeed.Preview(app) else DetailsSource.ReleaseFeed.Watch(app)
     }
     private var changelogJob: Job? = null
     private val authToken: AuthTokenBlocking by inject()
@@ -201,20 +201,20 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
     init {
         val packageInfo = when (app.source) {
             AppSource.PlayStore -> installedApps.packageInfo(app.packageName)
-            AppSource.GitHub -> PackageState.NotInstalled.packageInfo
+            AppSource.ReleaseFeed -> PackageState.NotInstalled.packageInfo
         }
         viewState = DetailsState(
             appId = app.appId,
             rowId = app.rowId,
             detailsUrl = when (app.source) {
                 AppSource.PlayStore -> if (app.detailsUrl.isNullOrEmpty()) App.createDetailsUrl(app.packageName) else app.detailsUrl
-                AppSource.GitHub -> app.detailsUrl.orEmpty()
+                AppSource.ReleaseFeed -> app.detailsUrl.orEmpty()
             },
             app = app,
             appIconState = if (app.iconUrl.isEmpty()) AppIconState.Default else AppIconState.Initial,
             title = app.title,
             isLocalApp = source == DetailsSource.PlayStore && app.rowId == -1,
-            remoteCallFinished = app.source == AppSource.GitHub,
+            remoteCallFinished = app.source == AppSource.ReleaseFeed,
             packageInfo = packageInfo,
             isPackageEnabled = !packageInfo.isInstalled || packageManager.isPackageEnabled(app.packageName),
             isSystemInDarkTheme = isSystemInDarkTheme,
@@ -253,7 +253,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
     fun observeApp() {
         viewModelScope.launch {
             database.apps().observeApp(viewState.appId).collect { app ->
-                if (source is DetailsSource.GitHub.Preview) {
+                if (source is DetailsSource.ReleaseFeed.Preview) {
                     // A search can be newer than the last sync. Only take watch state from Room.
                     val preview = when {
                         app == null || app.status == App.STATUS_DELETED -> source.app
@@ -329,7 +329,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
                 } else {
                     when (source) {
                         DetailsSource.PlayStore -> watchApp()
-                        is DetailsSource.GitHub -> watchGitHub(source.app)
+                        is DetailsSource.ReleaseFeed -> watchReleaseFeed(source.app)
                     }
                 }
             }
@@ -390,7 +390,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
 
             DetailsEvent.OpenSource -> when (viewState.source) {
                 AppSource.PlayStore -> emitAction(startActivityAction(Intent().forPlayStore(viewState.appId)))
-                AppSource.GitHub -> withAppUrl { _, url -> emitAction(startActivityAction(Intent(Intent.ACTION_VIEW, url.toUri()))) }
+                AppSource.ReleaseFeed -> withAppUrl { _, url -> emitAction(startActivityAction(Intent(Intent.ACTION_VIEW, url.toUri()))) }
             }
 
             DetailsEvent.Translate -> {
@@ -404,7 +404,7 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
             }
 
             is DetailsEvent.OpenUrl -> {
-                if (viewState.source == AppSource.GitHub && event.url.toUri().scheme !in setOf("https", "http")) {
+                if (viewState.source == AppSource.ReleaseFeed && event.url.toUri().scheme !in setOf("https", "http")) {
                     emitAction(showToastAction(R.string.problem_occurred))
                     return
                 }
@@ -432,13 +432,13 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
 
     private suspend fun loadChangelog() {
         when (source) {
-            is DetailsSource.GitHub.Preview -> try {
-                val changes = gitHubWatchList.previewChanges(source.app)
+            is DetailsSource.ReleaseFeed.Preview -> try {
+                val changes = releaseWatchList.previewChanges(source.app)
                 viewState = viewState.copy(changelogState = ChangelogLoadState.Complete, changelogs = changes)
             } catch (_: IOException) {
                 viewState = viewState.copy(changelogState = ChangelogLoadState.RemoteError)
             }
-            is DetailsSource.GitHub.Watch -> try {
+            is DetailsSource.ReleaseFeed.Watch -> try {
                 database.changelog().observeForApp(viewState.appId).distinctUntilChanged().collect { changes ->
                     viewState = viewState.copy(changelogState = ChangelogLoadState.Complete, changelogs = changes)
                 }
@@ -509,13 +509,13 @@ class DetailsViewModel(app: App, isSystemInDarkTheme: Boolean): BaseFlowViewMode
         }
     }
 
-    private fun watchGitHub(app: App) {
+    private fun watchReleaseFeed(app: App) {
         viewModelScope.launch {
             if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
             val added = try {
-                gitHubWatchList.add(app)
+                releaseWatchList.add(app)
             } catch (_: IOException) {
-                emitAction(showToastAction(R.string.github_add_failed))
+                emitAction(showToastAction(R.string.release_add_failed))
                 return@launch
             }
             if (!added) {

@@ -139,13 +139,13 @@ fun SearchResultsScreenScene(
             )
         }
         val status = screenState.searchStatus
-        if (status is SearchStatus.GitHubDialog) {
+        if (status is SearchStatus.RepositoryDialog) {
             key(status) {
-                GitHubDialog(
+                RepositoryDialog(
                     initialState = status.state,
-                    viewModelStoreOwner = viewModel.gitHubImportOwner,
-                    onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissGitHub) },
-                    onSearch = { viewModel.handleEvent(SearchViewEvent.SearchGitHub(it)) },
+                    viewModelStoreOwner = viewModel.repositoryImportOwner,
+                    onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissRepositories) },
+                    onSearch = { viewModel.handleEvent(SearchViewEvent.SearchRepositories(it)) },
                     onOpenRepository = { navigateTo(SceneNavKey.AppDetails(it)) },
                     searchContent = searchContent
                 )
@@ -226,7 +226,7 @@ fun SearchResultsScreen(
                 .padding(paddingValues)
                 .fillMaxSize(),
             contentAlignment = when (searchStatus) {
-                is SearchStatus.DetailsAvailable, is SearchStatus.GitHubResult, is SearchStatus.SearchList -> Alignment.TopStart
+                is SearchStatus.DetailsAvailable, is SearchStatus.RepositoryResult, is SearchStatus.SearchList -> Alignment.TopStart
                 else -> Alignment.Center
             }
         ) {
@@ -237,7 +237,7 @@ fun SearchResultsScreen(
                 is SearchStatus.DetailsAvailable -> {
                     SearchSingleResult(searchStatus.listItem, onEvent = onEvent, appIconLoader = appIconLoader)
                 }
-                is SearchStatus.GitHubResult -> MarketAppItem(
+                is SearchStatus.RepositoryResult -> MarketAppItem(
                     app = searchStatus.app,
                     onClick = { onEvent(SearchViewEvent.SelectApp(searchStatus.app)) },
                     isWatched = searchStatus.isWatched,
@@ -248,18 +248,18 @@ fun SearchResultsScreen(
                     onLongClick = null,
                     selection = AppItemSelection.None
                 )
-                is SearchStatus.GitHubError -> Column(
+                is SearchStatus.RepositoryError -> Column(
                     modifier = Modifier.padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(stringResource(R.string.github_add_failed), textAlign = TextAlign.Center)
-                    Button(onClick = { onEvent(SearchViewEvent.SearchGitHub(searchStatus.query)) }) {
+                    Text(stringResource(R.string.release_add_failed), textAlign = TextAlign.Center)
+                    Button(onClick = { onEvent(SearchViewEvent.SearchRepositories(searchStatus.query)) }) {
                         Text(stringResource(R.string.retry))
                     }
                 }
                 is SearchStatus.Error -> RetryButton(onRetryClick = playSearch)
                 is SearchStatus.NoNetwork -> RetryButton(onRetryClick = playSearch)
-                SearchStatus.Add, is SearchStatus.GitHubDialog -> AddSources(screenState.searchQuery, playSearch, onEvent, noResults = false)
+                SearchStatus.Add, is SearchStatus.RepositoryDialog -> AddSources(screenState.searchQuery, playSearch, onEvent, noResults = false)
                 is SearchStatus.SearchList -> {
                     val pagingData = remember(searchStatus.query, searchStatus.generation) { pagingDataFlow(searchStatus.query) }
                     val items = pagingData.collectAsLazyPagingItems()
@@ -324,17 +324,17 @@ private fun AddSources(query: String, onPlaySearch: () -> Unit, onEvent: (Search
             icon = Icons.Default.Shop2,
             title = stringResource(R.string.add_play_store),
             hint = stringResource(R.string.add_play_hint),
-            enabled = remember(query) { SearchInput.explicitPlay(query) !is SearchInput.GitHub },
+            enabled = remember(query) { SearchInput.explicitPlay(query) !is SearchInput.Repositories },
             onClick = onPlaySearch
         )
         SourceButton(
             icon = Icons.Default.RssFeed,
-            title = stringResource(R.string.add_github),
-            hint = stringResource(R.string.add_github_hint),
+            title = stringResource(R.string.add_release),
+            hint = stringResource(R.string.add_release_hint),
             enabled = true
         ) {
             focusManager.clearFocus()
-            onEvent(SearchViewEvent.OpenGitHub)
+            onEvent(SearchViewEvent.OpenRepositories)
         }
     }
 }

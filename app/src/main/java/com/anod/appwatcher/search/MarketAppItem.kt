@@ -37,7 +37,7 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.toApp
-import com.anod.appwatcher.details.gitHubVersion
+import com.anod.appwatcher.details.releaseVersion
 import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import com.anod.appwatcher.watchlist.AppItemSelection
@@ -96,7 +96,8 @@ fun MarketAppItem(
                         .selectedIconScale(selection)
                         .size(40.dp)
                         .padding(top = 8.dp),
-                    placeholder = painterResource(id = R.drawable.ic_app_icon_placeholder)
+                    placeholder = painterResource(id = R.drawable.ic_app_icon_placeholder),
+                    error = painterResource(id = R.drawable.ic_app_icon_placeholder)
                 )
                 SelectedIcon(itemSelection = selection, modifier = Modifier.align(Alignment.BottomEnd))
             }
@@ -106,7 +107,7 @@ fun MarketAppItem(
             ) {
                 Text(text = app.title, style = MaterialTheme.typography.bodyLarge)
                 val subtitle = when (app.source) {
-                    AppSource.GitHub -> if (showReleaseInfo) LocalContext.current.gitHubVersion(app.versionName) else app.creator
+                    AppSource.ReleaseFeed -> if (showReleaseInfo) LocalContext.current.releaseVersion(app.appId, app.versionName) else app.creator
                     AppSource.PlayStore -> app.creator
                 }
                 if (subtitle.isNotEmpty()) {
@@ -122,7 +123,7 @@ fun MarketAppItem(
                     Text(
                         text = app.uploadDate, maxLines = 1, modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall
                     )
-                    if (app.source == AppSource.GitHub) {
+                    if (app.source == AppSource.ReleaseFeed) {
                         if (isWatched) {
                             Text(stringResource(R.string.watching), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                         }

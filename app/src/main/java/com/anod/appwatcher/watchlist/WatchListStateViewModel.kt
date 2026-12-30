@@ -329,7 +329,7 @@ class WatchListStateViewModel(
                 when (event.syncProgress) {
                     SyncProgress.Refreshing -> emitAction(showToastAction(resId = R.string.refresh_scheduled))
                     SyncProgress.NoUpdates -> emitAction(showToastAction(resId = R.string.no_updates_found))
-                    SyncProgress.GitHubFailed -> emitAction(showToastAction(resId = R.string.github_refresh_failed))
+                    SyncProgress.FeedFailed -> emitAction(showToastAction(resId = R.string.release_refresh_failed))
                     SyncProgress.PlayTokenFailed -> showRefreshError()
                     SyncProgress.PlayAccountRequired, SyncProgress.Finished -> Unit
                 }
@@ -424,7 +424,7 @@ class WatchListStateViewModel(
 
     private suspend fun requestRefresh() {
         AppLog.d("Refresh requested")
-        if (!db.apps().hasGitHubApps()) {
+        if (!db.apps().hasReleaseFeedApps()) {
             val result = authToken.checkToken(prefs.account?.toAndroidAccount())
             if (result is CheckTokenResult.Error) {
                 if (result.error == CheckTokenError.NoAccount || result.error is CheckTokenError.RequiresInteraction) {

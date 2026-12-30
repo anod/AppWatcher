@@ -13,8 +13,8 @@ import com.anod.appwatcher.database.contentValues
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppChange
 import com.anod.appwatcher.database.entities.Schedule
-import com.anod.appwatcher.github.GitHubRepository
-import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.releases.ReleaseRepository
+import com.anod.appwatcher.releases.ReleaseWatchList
 import finsky.protos.AppDetails
 import finsky.protos.Details
 import finsky.protos.DocDetails
@@ -95,7 +95,7 @@ class UpdateCheckNotificationSettingsTest {
     @Test
     fun cancellationDuringFeedRefreshStillAnnouncesTheCommittedPlayUpdate() = runBlocking {
         watch("Alpha")
-        GitHubWatchList(database) { emptyList() }.add(requireNotNull(GitHubRepository.parse("owner/repo")))
+        ReleaseWatchList(database) { emptyList() }.add(requireNotNull(ReleaseRepository.parse("owner/repo")))
         preferences.isLastUpdatesViewed = true
         val sync = async { scheduledSync() }
         try {

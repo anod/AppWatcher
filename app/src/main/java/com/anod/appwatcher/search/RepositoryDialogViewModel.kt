@@ -9,10 +9,10 @@ import com.anod.appwatcher.R
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
-import com.anod.appwatcher.github.GitHubRepository
-import com.anod.appwatcher.github.GitHubWatchList
-import com.anod.appwatcher.github.RepositoryImport
-import com.anod.appwatcher.github.parseRepositories
+import com.anod.appwatcher.releases.ReleaseRepository
+import com.anod.appwatcher.releases.ReleaseWatchList
+import com.anod.appwatcher.releases.RepositoryImport
+import com.anod.appwatcher.releases.parseRepositories
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.prefs
@@ -35,11 +35,11 @@ import okio.source
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 
-sealed class GitHubDialogState {
-    data class Entry(val text: String, val message: String) : GitHubDialogState()
-    data class Reading(val uri: String) : GitHubDialogState()
+sealed class RepositoryDialogState {
+    data class Entry(val text: String, val message: String) : RepositoryDialogState()
+    data class Reading(val uri: String) : RepositoryDialogState()
     internal data class Review(
-        val repositories: ImmutableList<GitHubRepository>,
+        val repositories: ImmutableList<ReleaseRepository>,
         val watched: ImmutableSet<String>,
         val selected: PersistentSet<String>,
         val message: String,
@@ -50,20 +50,20 @@ sealed class GitHubDialogState {
         val selectionMode: Boolean,
         val title: String,
         val fileName: String
-    ) : GitHubDialogState() {
+    ) : RepositoryDialogState() {
         val allSelected: Boolean get() = selected.size == repositories.size - watched.size
     }
 }
 
-internal suspend fun RepositoryImport.importPreview(context: Context, database: AppsDatabase, fileName: String?): GitHubDialogState {
-    if (repositories.isEmpty()) return GitHubDialogState.Entry("", context.getString(R.string.github_invalid))
+internal suspend fun RepositoryImport.importPreview(context: Context, database: AppsDatabase, fileName: String?): RepositoryDialogState {
+    if (repositories.isEmpty()) return RepositoryDialogState.Entry("", context.getString(R.string.release_invalid))
     val ids = repositories.map { it.id }
     val watched = database.apps().loadRowIds(ids).map { it.packageName }.toPersistentSet()
-    return GitHubDialogState.Review(
+    return RepositoryDialogState.Review(
         repositories = repositories.toPersistentList(),
         watched = watched,
         selected = persistentSetOf(),
-        message = if (skipped > 0) context.getString(R.string.github_import_preview, skipped) else "",
+        message = if (skipped > 0) context.getString(R.string.release_import_preview, skipped) else "",
         busy = false,
         tags = persistentListOf(),
         selectedTags = persistentSetOf(),
@@ -74,79 +74,79 @@ internal suspend fun RepositoryImport.importPreview(context: Context, database: 
     )
 }
 
-internal sealed interface GitHubDialogEvent {
-    class Input(val text: String) : GitHubDialogEvent
-    class Toggle(val id: String) : GitHubDialogEvent
-    class LongClick(val id: String) : GitHubDialogEvent
-    class SelectionMode(val enabled: Boolean) : GitHubDialogEvent
-    class SelectAll(val enabled: Boolean) : GitHubDialogEvent
-    class OpenRepository(val repository: GitHubRepository) : GitHubDialogEvent
-    class ShowTags(val show: Boolean) : GitHubDialogEvent
-    class ToggleTag(val id: Int) : GitHubDialogEvent
-    class ImportObtainium(val uri: Uri) : GitHubDialogEvent
-    data object Add : GitHubDialogEvent
-    class NotificationPermission(val granted: Boolean) : GitHubDialogEvent
+internal sealed interface RepositoryDialogEvent {
+    class Input(val text: String) : RepositoryDialogEvent
+    class Toggle(val id: String) : RepositoryDialogEvent
+    class LongClick(val id: String) : RepositoryDialogEvent
+    class SelectionMode(val enabled: Boolean) : RepositoryDialogEvent
+    class SelectAll(val enabled: Boolean) : RepositoryDialogEvent
+    class OpenRepository(val repository: ReleaseRepository) : RepositoryDialogEvent
+    class ShowTags(val show: Boolean) : RepositoryDialogEvent
+    class ToggleTag(val id: Int) : RepositoryDialogEvent
+    class ImportObtainium(val uri: Uri) : RepositoryDialogEvent
+    data object Add : RepositoryDialogEvent
+    class NotificationPermission(val granted: Boolean) : RepositoryDialogEvent
 }
 
-internal sealed interface GitHubDialogAction {
-    data object RequestNotifications : GitHubDialogAction
-    class Message(val text: String) : GitHubDialogAction
-    class OpenRepository(val app: App) : GitHubDialogAction
+internal sealed interface RepositoryDialogAction {
+    data object RequestNotifications : RepositoryDialogAction
+    class Message(val text: String) : RepositoryDialogAction
+    class OpenRepository(val app: App) : RepositoryDialogAction
 }
 
-internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlowViewModel<GitHubDialogState, GitHubDialogEvent, GitHubDialogAction>(), KoinComponent {
+internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : BaseFlowViewModel<RepositoryDialogState, RepositoryDialogEvent, RepositoryDialogAction>(), KoinComponent {
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
-    private val gitHubWatchList: GitHubWatchList by inject()
+    private val releaseWatchList: ReleaseWatchList by inject()
 
     init {
         viewState = initialState
-        if (initialState is GitHubDialogState.Reading) importObtainium(initialState.uri.toUri())
-        if (initialState is GitHubDialogState.Review) observeReview()
+        if (initialState is RepositoryDialogState.Reading) importObtainium(initialState.uri.toUri())
+        if (initialState is RepositoryDialogState.Review) observeReview()
     }
 
-    override fun handleEvent(event: GitHubDialogEvent) {
+    override fun handleEvent(event: RepositoryDialogEvent) {
         when (event) {
-            is GitHubDialogEvent.Input -> viewState = GitHubDialogState.Entry(event.text, "")
-            is GitHubDialogEvent.Toggle -> updateReview { review ->
+            is RepositoryDialogEvent.Input -> viewState = RepositoryDialogState.Entry(event.text, "")
+            is RepositoryDialogEvent.Toggle -> updateReview { review ->
                 if (event.id in review.watched || review.repositories.none { it.id == event.id }) {
                     review
                 } else {
                     review.copy(selected = review.selected.toggled(event.id))
                 }
             }
-            is GitHubDialogEvent.LongClick -> updateReview { review ->
+            is RepositoryDialogEvent.LongClick -> updateReview { review ->
                 val selectable = event.id !in review.watched && review.repositories.any { it.id == event.id }
                 when {
                     review.selectionMode -> if (selectable) review.copy(selected = review.selected.toggled(event.id)) else review
                     else -> review.copy(selectionMode = true, selected = if (selectable) review.selected.add(event.id) else review.selected)
                 }
             }
-            is GitHubDialogEvent.SelectionMode -> updateReview { review ->
+            is RepositoryDialogEvent.SelectionMode -> updateReview { review ->
                 if (event.enabled) {
                     review.copy(selectionMode = true)
                 } else {
                     review.copy(selectionMode = false, selected = persistentSetOf(), selectedTags = persistentSetOf(), showTags = false)
                 }
             }
-            is GitHubDialogEvent.SelectAll -> updateReview { review ->
+            is RepositoryDialogEvent.SelectAll -> updateReview { review ->
                 val selected = if (event.enabled) review.repositories.map { it.id }.filterNot { it in review.watched } else emptyList()
                 review.copy(selectionMode = true, selected = selected.toPersistentSet())
             }
-            is GitHubDialogEvent.OpenRepository -> openRepository(event.repository)
-            is GitHubDialogEvent.ShowTags -> updateReview { it.copy(showTags = event.show) }
-            is GitHubDialogEvent.ToggleTag -> updateReview { review ->
+            is RepositoryDialogEvent.OpenRepository -> openRepository(event.repository)
+            is RepositoryDialogEvent.ShowTags -> updateReview { it.copy(showTags = event.show) }
+            is RepositoryDialogEvent.ToggleTag -> updateReview { review ->
                 if (review.tags.none { it.id == event.id }) {
                     review
                 } else {
                     review.copy(selectedTags = review.selectedTags.toggled(event.id))
                 }
             }
-            is GitHubDialogEvent.ImportObtainium -> importObtainium(event.uri)
-            GitHubDialogEvent.Add -> addGitHub()
-            is GitHubDialogEvent.NotificationPermission -> viewModelScope.launch {
+            is RepositoryDialogEvent.ImportObtainium -> importObtainium(event.uri)
+            RepositoryDialogEvent.Add -> addRepositories()
+            is RepositoryDialogEvent.NotificationPermission -> viewModelScope.launch {
                 if (!event.granted && prefs.notificationDisabledToastCount < 3) {
-                    emitAction(GitHubDialogAction.Message(context.getString(R.string.notifications_not_enabled)))
+                    emitAction(RepositoryDialogAction.Message(context.getString(R.string.notifications_not_enabled)))
                     prefs.notificationDisabledToastCount++
                 }
                 if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
@@ -155,7 +155,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
     }
 
     private fun importObtainium(uri: Uri) {
-        viewState = GitHubDialogState.Reading(uri.toString())
+        viewState = RepositoryDialogState.Reading(uri.toString())
         viewModelScope.launch {
             viewState = try {
                 val (import, fileName) = withContext(Dispatchers.IO) {
@@ -168,11 +168,11 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
                 }
                 import.importPreview(context, database, fileName)
             } catch (_: IOException) {
-                GitHubDialogState.Entry("", context.getString(R.string.failed_to_read_file))
+                RepositoryDialogState.Entry("", context.getString(R.string.failed_to_read_file))
             } catch (_: SecurityException) {
-                GitHubDialogState.Entry("", context.getString(R.string.failed_to_read_file))
+                RepositoryDialogState.Entry("", context.getString(R.string.failed_to_read_file))
             }
-            if (viewState is GitHubDialogState.Review) observeReview()
+            if (viewState is RepositoryDialogState.Review) observeReview()
         }
     }
 
@@ -184,9 +184,9 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
         null
     } ?: uri.lastPathSegment?.substringAfterLast('/')
 
-    private inline fun updateReview(update: (GitHubDialogState.Review) -> GitHubDialogState.Review) {
+    private inline fun updateReview(update: (RepositoryDialogState.Review) -> RepositoryDialogState.Review) {
         val review = viewState
-        if (review is GitHubDialogState.Review && !review.busy) viewState = update(review)
+        if (review is RepositoryDialogState.Review && !review.busy) viewState = update(review)
     }
 
     private fun <T> PersistentSet<T>.toggled(value: T): PersistentSet<T> =
@@ -195,7 +195,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
     private fun observeReview() {
         viewModelScope.launch {
             database.apps().observePackagesList().distinctUntilChanged().collect { packages ->
-                val review = viewState as? GitHubDialogState.Review ?: return@collect
+                val review = viewState as? RepositoryDialogState.Review ?: return@collect
                 val ids = review.repositories.map { it.id }.toSet()
                 val watched = packages.asSequence().map { it.packageName }.filter { it in ids }.toPersistentSet()
                 viewState = review.copy(watched = watched, selected = review.selected.removeAll(watched))
@@ -203,7 +203,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
         }
         viewModelScope.launch {
             database.tags().observe().distinctUntilChanged().collect { tags ->
-                val review = viewState as? GitHubDialogState.Review ?: return@collect
+                val review = viewState as? RepositoryDialogState.Review ?: return@collect
                 viewState = review.copy(
                     tags = tags.toPersistentList(),
                     selectedTags = review.selectedTags.retainAll(tags.map { it.id }.toSet())
@@ -212,42 +212,42 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
         }
     }
 
-    private fun openRepository(repository: GitHubRepository) {
+    private fun openRepository(repository: ReleaseRepository) {
         val review = viewState
-        if (review !is GitHubDialogState.Review || review.busy) return
+        if (review !is RepositoryDialogState.Review || review.busy) return
         viewState = review.copy(busy = true, message = "")
         viewModelScope.launch {
             val saved = database.apps().loadApp(repository.id)?.takeUnless { it.status == App.STATUS_DELETED }
             val app = try {
-                saved ?: gitHubWatchList.search(repository)
+                saved ?: releaseWatchList.search(repository)
             } catch (_: IOException) {
                 currentCoroutineContext().ensureActive()
                 null
             }
-            val current = viewState as? GitHubDialogState.Review ?: return@launch
+            val current = viewState as? RepositoryDialogState.Review ?: return@launch
             viewState = current.copy(
                 busy = false,
-                message = if (app == null) context.getString(R.string.github_add_failed) else ""
+                message = if (app == null) context.getString(R.string.release_add_failed) else ""
             )
-            if (app != null) emitAction(GitHubDialogAction.OpenRepository(app))
+            if (app != null) emitAction(RepositoryDialogAction.OpenRepository(app))
         }
     }
 
-    private fun addGitHub() {
+    private fun addRepositories() {
         val dialog = viewState
-        if (dialog !is GitHubDialogState.Review || dialog.busy || dialog.selected.isEmpty()) return
+        if (dialog !is RepositoryDialogState.Review || dialog.busy || dialog.selected.isEmpty()) return
         viewState = dialog.copy(busy = true, message = "")
         viewModelScope.launch {
             if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
-            val (added, duplicates, failed) = gitHubWatchList.addAll(
+            val (added, duplicates, failed) = releaseWatchList.addAll(
                 dialog.repositories.filter { it.id in dialog.selected }, dialog.selectedTags
             )
             val message = when {
-                dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.github_add_failed)
+                dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.release_add_failed)
                 added == 0 && failed.isEmpty() -> context.getString(R.string.app_already_added)
-                else -> context.getString(R.string.github_add_result, added, duplicates, failed.size)
+                else -> context.getString(R.string.release_add_result, added, duplicates, failed.size)
             }
-            val current = viewState as? GitHubDialogState.Review ?: return@launch
+            val current = viewState as? RepositoryDialogState.Review ?: return@launch
             val retry = (failed - current.watched).toPersistentSet()
             viewState = current.copy(
                 selected = retry,
@@ -257,7 +257,7 @@ internal class GitHubDialogViewModel(initialState: GitHubDialogState) : BaseFlow
                 message = message
             )
             if (added > 0 && !prefs.areNotificationsEnabled && prefs.updatesFrequency > 0) {
-                emitAction(GitHubDialogAction.RequestNotifications)
+                emitAction(RepositoryDialogAction.RequestNotifications)
             }
         }
     }

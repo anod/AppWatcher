@@ -177,7 +177,7 @@ class WatchListStateViewModelSettingsTest {
         list.handleEvent(WatchListEvent.SearchSubmit)
         awaitUntil("search navigation") { action.isCompleted }
         val key = (action.await() as ScreenCommonAction.NavigateTo).navKey as SceneNavKey.Search
-        assertEquals(SearchInput.GitHub("Owner/Repo"), key.input)
+        assertEquals(SearchInput.Repositories("Owner/Repo"), key.input)
         assertFalse(Json.encodeToString(key).contains("private"))
         assertEquals("", list.viewState.titleFilter)
     }
@@ -195,16 +195,16 @@ class WatchListStateViewModelSettingsTest {
     }
 
     @Test
-    fun mixedRefreshShowsBothTheGitHubFailureAndPlayAccountPrompt() = runBlocking {
+    fun mixedRefreshShowsBothTheReleaseFeedFailureAndPlayAccountPrompt() = runBlocking {
         val list = openList()
         val toast = appScope.async { list.viewActions.first() }
         context.sendBroadcast(Intent(UpdateCheck.SYNC_STOP).apply {
             `package` = context.packageName
-            putExtra(UpdateCheck.EXTRA_GITHUB_FAILED, true)
+            putExtra(UpdateCheck.EXTRA_FEED_FAILED, true)
             putExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, true)
         })
         awaitUntil("both refresh failures") { toast.isCompleted && list.viewState.syncProgress == SyncProgress.PlayAccountRequired }
-        assertEquals(R.string.github_refresh_failed, (toast.await() as ScreenCommonAction.ShowToast).resId)
+        assertEquals(R.string.release_refresh_failed, (toast.await() as ScreenCommonAction.ShowToast).resId)
     }
 
     @Test
