@@ -143,6 +143,7 @@ fun SearchResultsScreenScene(
             key(status) {
                 RepositoryDialog(
                     initialState = status.state,
+                    generation = status.generation,
                     viewModelStoreOwner = viewModel.repositoryImportOwner,
                     onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissRepositories) },
                     onSearch = { viewModel.handleEvent(SearchViewEvent.SearchRepositories(it)) },

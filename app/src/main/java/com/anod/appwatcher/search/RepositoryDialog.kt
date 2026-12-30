@@ -64,13 +64,14 @@ import info.anodsplace.permissions.AppPermissions
 @Composable
 internal fun RepositoryDialog(
     initialState: RepositoryDialogState,
+    generation: Int,
     viewModelStoreOwner: ViewModelStoreOwner,
     onDismiss: () -> Unit,
     onSearch: (String) -> Unit,
     onOpenRepository: (App) -> Unit,
     searchContent: @Composable () -> Unit
 ) {
-    val viewModel = viewModel(viewModelStoreOwner = viewModelStoreOwner) { RepositoryDialogViewModel(initialState) }
+    val viewModel = viewModel(viewModelStoreOwner = viewModelStoreOwner, key = "repository-import-$generation") { RepositoryDialogViewModel(initialState) }
     val state by viewModel.viewStates.collectAsState()
     val context = LocalContext.current
     val currentOnOpenRepository by rememberUpdatedState(onOpenRepository)
