@@ -38,7 +38,7 @@ internal class GitHubRepository private constructor(val name: String) {
     }
 }
 
-internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int, val title: String? = null)
+internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int, val title: String?)
 
 // Recognize even malformed exports and links before they can reach Play search.
 internal fun isRepositoryInput(text: String): Boolean =

@@ -126,7 +126,7 @@ class GitHubRefreshTest {
             val repos = (1..9).map { requireNotNull(GitHubRepository.parse("owner/repo$it")) }
             GitHubWatchList(db) { emptyList() }.add(repos.last())
             val feed = PausedFeed(unavailableId = repos.first().id)
-            val importing = async { GitHubWatchList(db, feed).addAll(repos) }
+            val importing = async { GitHubWatchList(db, feed).addAll(repos, emptySet()) }
             feed.awaitBatch()
             feed.resume()
             assertEquals(GitHubWatchList.ImportResult(7, 1, setOf(repos.first().id)), importing.await())

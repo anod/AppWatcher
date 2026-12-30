@@ -647,7 +647,7 @@ class AccountSelectionViewModelTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
         preferences.account = null
         preferences.updatesFrequency = 3600
-        val preview = parseRepositories("Owner/A\nOwner/B\nOwner/C\nOwner/D\nSlow/Feed").importPreview(context, database)
+        val preview = parseRepositories("Owner/A\nOwner/B\nOwner/C\nOwner/D\nSlow/Feed").importPreview(context, database, fileName = null)
         val dialog = GitHubDialogViewModel(preview)
         val store = ViewModelStore()
         store.put("import", dialog)
@@ -671,7 +671,7 @@ class AccountSelectionViewModelTest {
     fun importSelectionDropsRepositoriesWatchedElsewhereAndForgetsTagsOnExit() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val import = parseRepositories("Owner/A\nOwner/B")
-        val dialog = GitHubDialogViewModel(import.importPreview(context, database))
+        val dialog = GitHubDialogViewModel(import.importPreview(context, database, fileName = null))
         val store = ViewModelStore()
         store.put("import", dialog)
         val tagId = database.tags().insert("Imported", 0).toInt()

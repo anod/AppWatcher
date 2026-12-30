@@ -59,7 +59,7 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         return loadFeed(app).also { lastSearch = FeedResult.Loaded(app, it) }
     }
 
-    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0)) { rewatch ->
+    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0), emptySet()) { rewatch ->
         if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
     }
 
@@ -68,7 +68,7 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
     private suspend fun add(repository: GitHubRepository, tagIds: Set<Int>): Boolean =
         add(repository.toApp(), tagIds) { feed.load(repository) }
 
-    suspend fun addAll(repositories: List<GitHubRepository>, tagIds: Set<Int> = emptySet()): ImportResult {
+    suspend fun addAll(repositories: List<GitHubRepository>, tagIds: Set<Int>): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
             batch.mapConcurrent { repository ->
                 try {
@@ -85,7 +85,7 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         )
     }
 
-    private suspend fun add(app: App, tagIds: Set<Int> = emptySet(), load: suspend (rewatch: Boolean) -> List<GitHubRelease>): Boolean {
+    private suspend fun add(app: App, tagIds: Set<Int>, load: suspend (rewatch: Boolean) -> List<GitHubRelease>): Boolean {
         val existing = database.apps().loadApp(app.appId)
         if (existing != null && existing.status != App.STATUS_DELETED) return false
         val releases = load(existing != null)

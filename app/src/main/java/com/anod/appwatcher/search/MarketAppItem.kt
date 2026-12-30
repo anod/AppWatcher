@@ -56,11 +56,11 @@ fun MarketAppItem(
     onClick: () -> Unit,
     isWatched: Boolean,
     isInstalled: Boolean,
-    appIconLoader: AppIconLoader = KoinJavaComponent.getKoin().get(),
-    showReleaseInfo: Boolean = true,
-    enabled: Boolean = true,
-    onLongClick: (() -> Unit)? = null,
-    selection: AppItemSelection = AppItemSelection.None
+    showReleaseInfo: Boolean,
+    enabled: Boolean,
+    onLongClick: (() -> Unit)?,
+    selection: AppItemSelection,
+    appIconLoader: AppIconLoader = KoinJavaComponent.getKoin().get()
 ) {
     Box {
         val rowEnabled = enabled && selection != AppItemSelection.Disabled
@@ -185,10 +185,19 @@ private fun MarketAppItemPreview() {
     val app = doc.toApp(UploadDateParserCache())
     AppTheme {
         Column {
-            MarketAppItem(app = app, onClick = { }, isWatched = true, isInstalled = true, appIconLoader = appIconLoader)
-            MarketAppItem(app = app, onClick = { }, isWatched = false, isInstalled = true, appIconLoader = appIconLoader)
-            MarketAppItem(app = app, onClick = { }, isWatched = true, isInstalled = false, appIconLoader = appIconLoader)
-            MarketAppItem(app = app, onClick = { }, isWatched = false, isInstalled = false, appIconLoader = appIconLoader)
+            listOf(true to true, false to true, true to false, false to false).forEach { (isWatched, isInstalled) ->
+                MarketAppItem(
+                    app = app,
+                    onClick = { },
+                    isWatched = isWatched,
+                    isInstalled = isInstalled,
+                    appIconLoader = appIconLoader,
+                    showReleaseInfo = true,
+                    enabled = true,
+                    onLongClick = null,
+                    selection = AppItemSelection.None
+                )
+            }
         }
     }
 }

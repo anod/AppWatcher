@@ -74,7 +74,7 @@ sealed interface SearchStatus {
     data class DetailsAvailable(val listItem: ListItem) : SearchStatus
     data class GitHubResult(val app: App, val isWatched: Boolean) : SearchStatus
     data class GitHubError(val query: String) : SearchStatus
-    data class GitHubDialog(val state: GitHubDialogState, val generation: Int = 0) : SearchStatus
+    data class GitHubDialog(val state: GitHubDialogState, val generation: Int) : SearchStatus
     data object Add : SearchStatus
     data class NoNetwork(val query: String) : SearchStatus
     data class Error(val query: String) : SearchStatus
@@ -245,7 +245,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         searchJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { parseRepositories(input) }
             if (result.repositories.size != 1 || result.skipped > 0 || GitHubRepository.parse(input) == null) {
-                showGitHubDialog(result.importPreview(context, database))
+                showGitHubDialog(result.importPreview(context, database, fileName = null))
                 return@launch
             }
             val repository = result.repositories.single()

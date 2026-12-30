@@ -203,12 +203,12 @@ class GitHubReleaseTest {
         assertTrue(harness.gitHub.add(repo))
         val input = parseRepositories("""{"schemaVersion":2,"apps":[{"url":"https://github.com/owner/project"},{"url":"https://github.com/New/Repo"}]}""")
         val context = ApplicationProvider.getApplicationContext<Application>()
-        val preview = input.importPreview(context, db) as GitHubDialogState.Review
+        val preview = input.importPreview(context, db, fileName = null) as GitHubDialogState.Review
         assertEquals(setOf(repo.id), preview.watched)
         assertTrue(preview.selected.isEmpty())
         assertTrue(preview.message.isEmpty())
         db.apps().updateStatus(requireNotNull(db.apps().loadApp(repo.id)).rowId, App.STATUS_DELETED)
-        val removed = input.importPreview(context, db) as GitHubDialogState.Review
+        val removed = input.importPreview(context, db, fileName = null) as GitHubDialogState.Review
         assertTrue(removed.watched.isEmpty())
         assertTrue(removed.selected.isEmpty())
     }

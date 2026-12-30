@@ -52,6 +52,7 @@ import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.MarketAppItem
 import com.anod.appwatcher.search.RetryButton
 import com.anod.appwatcher.utils.AppIconLoader
+import com.anod.appwatcher.watchlist.AppItemSelection
 import info.anodsplace.framework.content.ScreenCommonAction
 import info.anodsplace.framework.content.onScreenCommonAction
 import kotlinx.coroutines.flow.Flow
@@ -192,7 +193,11 @@ fun WishlistResults(items: LazyPagingItems<ListItem>, onEvent: (WishListEvent) -
                     onClick = { onEvent(WishListEvent.SelectApp(item.app)) },
                     isWatched = item.isWatched,
                     isInstalled = item.isInstalled,
-                    appIconLoader = appIconLoader
+                    appIconLoader = appIconLoader,
+                    showReleaseInfo = true,
+                    enabled = true,
+                    onLongClick = null,
+                    selection = AppItemSelection.None
                 )
             } else {
                 Box(

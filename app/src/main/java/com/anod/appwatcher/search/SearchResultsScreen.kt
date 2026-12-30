@@ -80,6 +80,7 @@ import com.anod.appwatcher.utils.PlainShowSnackbarData
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
 import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
+import com.anod.appwatcher.watchlist.AppItemSelection
 import finsky.api.Document
 import finsky.protos.AppDetails
 import finsky.protos.DocDetails
@@ -241,7 +242,11 @@ fun SearchResultsScreen(
                     onClick = { onEvent(SearchViewEvent.SelectApp(searchStatus.app)) },
                     isWatched = searchStatus.isWatched,
                     isInstalled = false,
-                    appIconLoader = appIconLoader
+                    appIconLoader = appIconLoader,
+                    showReleaseInfo = true,
+                    enabled = true,
+                    onLongClick = null,
+                    selection = AppItemSelection.None
                 )
                 is SearchStatus.GitHubError -> Column(
                     modifier = Modifier.padding(24.dp),
@@ -379,7 +384,11 @@ fun SearchSingleResult(listItem: ListItem, onEvent: (SearchViewEvent) -> Unit, a
         onClick = { onEvent(SearchViewEvent.SelectApp(listItem.app)) },
         isWatched = listItem.isWatched,
         isInstalled = listItem.isInstalled,
-        appIconLoader = appIconLoader
+        appIconLoader = appIconLoader,
+        showReleaseInfo = true,
+        enabled = true,
+        onLongClick = null,
+        selection = AppItemSelection.None
     )
 }
 
@@ -402,7 +411,11 @@ fun SearchResultsPage(items: LazyPagingItems<ListItem>, onEvent: (SearchViewEven
                     onClick = { onEvent(SearchViewEvent.SelectApp(app = item.app)) },
                     isWatched = item.isWatched,
                     isInstalled = item.isInstalled,
-                    appIconLoader = appIconLoader
+                    appIconLoader = appIconLoader,
+                    showReleaseInfo = true,
+                    enabled = true,
+                    onLongClick = null,
+                    selection = AppItemSelection.None
                 )
             } else {
                 Box(

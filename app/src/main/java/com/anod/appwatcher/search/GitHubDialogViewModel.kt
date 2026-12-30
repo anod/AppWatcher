@@ -44,18 +44,18 @@ sealed class GitHubDialogState {
         val selected: PersistentSet<String>,
         val message: String,
         val busy: Boolean,
-        val tags: ImmutableList<Tag> = persistentListOf(),
-        val selectedTags: PersistentSet<Int> = persistentSetOf(),
-        val showTags: Boolean = false,
-        val selectionMode: Boolean = false,
-        val title: String = "",
-        val fileName: String = ""
+        val tags: ImmutableList<Tag>,
+        val selectedTags: PersistentSet<Int>,
+        val showTags: Boolean,
+        val selectionMode: Boolean,
+        val title: String,
+        val fileName: String
     ) : GitHubDialogState() {
         val allSelected: Boolean get() = selected.size == repositories.size - watched.size
     }
 }
 
-internal suspend fun RepositoryImport.importPreview(context: Context, database: AppsDatabase, fileName: String? = null): GitHubDialogState {
+internal suspend fun RepositoryImport.importPreview(context: Context, database: AppsDatabase, fileName: String?): GitHubDialogState {
     if (repositories.isEmpty()) return GitHubDialogState.Entry("", context.getString(R.string.github_invalid))
     val ids = repositories.map { it.id }
     val watched = database.apps().loadRowIds(ids).map { it.packageName }.toPersistentSet()
@@ -65,6 +65,10 @@ internal suspend fun RepositoryImport.importPreview(context: Context, database: 
         selected = persistentSetOf(),
         message = if (skipped > 0) context.getString(R.string.github_import_preview, skipped) else "",
         busy = false,
+        tags = persistentListOf(),
+        selectedTags = persistentSetOf(),
+        showTags = false,
+        selectionMode = false,
         title = title.orEmpty(),
         fileName = fileName.orEmpty()
     )
