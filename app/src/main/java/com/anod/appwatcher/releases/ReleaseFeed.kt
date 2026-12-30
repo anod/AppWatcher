@@ -73,7 +73,7 @@ private fun ReleaseHost.releaseTag(id: String): String? = when (this) {
 }
 
 // Release feeds order entries by release, not by <updated> (edits also change that timestamp).
-internal fun parseReleases(input: InputStream, host: ReleaseHost = ReleaseHost.GitHub): List<FeedRelease> {
+internal fun parseReleases(input: InputStream, host: ReleaseHost): List<FeedRelease> {
     val parser = Xml.newPullParser()
     val releases = mutableListOf<FeedRelease>()
     var foundFeed = false

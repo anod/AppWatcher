@@ -238,12 +238,12 @@ class ReleaseFeedTest {
                 <updated>2026-06-02T10:00:00Z</updated></entry>
             </feed>
         """.trimIndent()
-        val feed = parseReleases(xml.byteInputStream())
+        val feed = parseReleases(xml.byteInputStream(), ReleaseHost.GitHub)
         assertEquals(listOf("v2-beta", "v1"), feed.map { it.tag })
         assertEquals("<p>A &amp; B</p>", feed.first().notes)
-        assertThrows(IOException::class.java) { parseReleases("<html/>".byteInputStream()) }
-        assertThrows(IOException::class.java) { parseReleases("<!DOCTYPE feed>$xml".byteInputStream()) }
-        assertThrows(IOException::class.java) { parseReleases(xml.replace("2026-06-01", "invalid").byteInputStream()) }
+        assertThrows(IOException::class.java) { parseReleases("<html/>".byteInputStream(), ReleaseHost.GitHub) }
+        assertThrows(IOException::class.java) { parseReleases("<!DOCTYPE feed>$xml".byteInputStream(), ReleaseHost.GitHub) }
+        assertThrows(IOException::class.java) { parseReleases(xml.replace("2026-06-01", "invalid").byteInputStream(), ReleaseHost.GitHub) }
     }
 
     @Test
@@ -629,7 +629,7 @@ class ReleaseFeedTest {
         val failures = listOf(
             ReleaseFeedHttpException(429), ReleaseFeedHttpException(503), ReleaseFeedHttpException(404),
             SSLHandshakeException("private").apply { initCause(CertificateException("private")) },
-            assertThrows(IOException::class.java) { parseReleases("<private/>".byteInputStream()) }
+            assertThrows(IOException::class.java) { parseReleases("<private/>".byteInputStream(), ReleaseHost.GitHub) }
         )
         val unavailable = failures + ReleaseFeedHttpException(429)
         unavailable.forEachIndexed { index, failure ->
