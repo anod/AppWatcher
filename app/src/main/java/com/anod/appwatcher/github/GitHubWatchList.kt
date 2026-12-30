@@ -88,14 +88,14 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         versionNumber = 0,
         versionName = "",
         title = name,
-        creator = name.substringBefore('/'),
-        iconUrl = "https://github.com/${name.substringBefore('/')}.png?size=128",
+        creator = owner,
+        iconUrl = iconUrl,
         status = App.STATUS_NORMAL,
         uploadDate = "",
         price = Price("", "", 0),
         detailsUrl = releasesUrl,
         uploadTime = 0L,
-        appType = "github",
+        appType = host.name.lowercase(),
         syncTime = 0L,
         recentFlag = false
     )

@@ -453,7 +453,7 @@ fun VersionDetails(screenState: DetailsState) {
                 val appPrice = screenState.app.price
                 Text(
                     text = when (screenState.source) {
-                        AppSource.GitHub -> LocalContext.current.gitHubVersion(screenState.app.versionName)
+                        AppSource.GitHub -> LocalContext.current.gitHubVersion(screenState.app.appId, screenState.app.versionName)
                         AppSource.PlayStore -> if (appPrice.isFree) stringResource(R.string.free) else appPrice.text
                     },
                     modifier = Modifier

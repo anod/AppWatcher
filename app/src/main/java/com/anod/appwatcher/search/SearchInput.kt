@@ -58,7 +58,7 @@ sealed interface SearchInput {
             is PlayStore -> input
         }
 
-        private fun repositories(text: String) = GitHub(parseRepositories(text).repositories.joinToString("\n") { it.name })
+        private fun repositories(text: String) = GitHub(parseRepositories(text).repositories.joinToString("\n") { it.reference })
 
         fun shared(text: String, title: String): Text = when (val input = parse(text)) {
             is GitHub -> repositories(input.text)

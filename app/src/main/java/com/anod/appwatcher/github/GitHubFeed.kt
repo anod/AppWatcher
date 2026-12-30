@@ -1,5 +1,6 @@
 package com.anod.appwatcher.github
 
+import android.net.Uri
 import android.util.Xml
 import java.io.IOException
 import java.io.InputStream
@@ -36,23 +37,29 @@ internal class AtomGitHubFeed(client: OkHttpClient, cache: Cache) : GitHubFeed {
             override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
 
             override fun onResponse(call: Call, response: Response) {
-                continuation.resumeWith(runCatching { response.use(::readFeed) })
+                continuation.resumeWith(runCatching { response.use { readFeed(it, repository.host) } })
             }
         })
     }
 
-    private fun readFeed(response: Response): List<GitHubRelease> {
+    private fun readFeed(response: Response, host: ReleaseHost): List<GitHubRelease> {
         if (!response.isSuccessful) throw GitHubHttpException(response.code)
         if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("GitHub feed too large")
-        return parseReleases(response.body.byteStream())
+        return parseReleases(response.body.byteStream(), host)
     }
 }
 
 private const val ATOM = "http://www.w3.org/2005/Atom"
-private val releaseId = Regex("""tag:github\.com,2008:Repository/\d+/(.+)""")
+private val gitHubReleaseId = Regex("""tag:github\.com,2008:Repository/\d+/(.+)""")
+private val gitLabReleaseId = Regex("""https://gitlab\.com/.+/-/releases/([^/?#]+)""")
+
+private fun ReleaseHost.releaseTag(id: String): String? = when (this) {
+    ReleaseHost.GitHub -> gitHubReleaseId.matchEntire(id)?.groupValues?.get(1)
+    ReleaseHost.GitLab -> gitLabReleaseId.matchEntire(id)?.groupValues?.get(1)?.let(Uri::decode)
+}
 
 // GitHub orders entries by release, not by <updated> (edits also change that timestamp).
-internal fun parseReleases(input: InputStream): List<GitHubRelease> {
+internal fun parseReleases(input: InputStream, host: ReleaseHost = ReleaseHost.GitHub): List<GitHubRelease> {
     val parser = Xml.newPullParser()
     val releases = mutableListOf<GitHubRelease>()
     var foundFeed = false
@@ -66,7 +73,7 @@ internal fun parseReleases(input: InputStream): List<GitHubRelease> {
                 foundFeed = true
             }
             if (parser.depth == 2 && parser.namespace == ATOM && parser.name == "entry") {
-                releases.add(parser.readRelease())
+                releases.add(parser.readRelease(host))
             }
         }
     } catch (e: XmlPullParserException) {
@@ -78,7 +85,7 @@ internal fun parseReleases(input: InputStream): List<GitHubRelease> {
     return releases.distinctBy { it.tag }
 }
 
-private fun XmlPullParser.readRelease(): GitHubRelease {
+private fun XmlPullParser.readRelease(host: ReleaseHost): GitHubRelease {
     var tag: String? = null
     var updated: Instant? = null
     var notes = ""
@@ -86,7 +93,7 @@ private fun XmlPullParser.readRelease(): GitHubRelease {
         if (eventType == XmlPullParser.END_TAG && depth == 2) break
         if (eventType != XmlPullParser.START_TAG || depth != 3 || namespace != ATOM) continue
         when (name) {
-            "id" -> tag = releaseId.matchEntire(nextText().trim())?.groupValues?.get(1)
+            "id" -> tag = host.releaseTag(nextText().trim())
             "updated" -> updated = Instant.parse(nextText().trim())
             "content" -> notes = nextText().trim().take(32_768)
         }

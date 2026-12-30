@@ -38,7 +38,7 @@ class AppItemStateTest {
         assertFalse(state.installed)
         assertTrue(state.showRecent)
         assertEquals(Color.Blue, state.color)
-        assertEquals(context.getString(R.string.github_version, "v3-beta"), state.text)
+        assertEquals(context.getString(R.string.github_version, "GitHub", "v3-beta"), state.text)
     }
 
     @Test

@@ -77,7 +77,7 @@ fun MarketAppItem(
             ) {
                 Text(text = app.title, style = MaterialTheme.typography.bodyLarge)
                 val subtitle = when (app.source) {
-                    AppSource.GitHub -> LocalContext.current.gitHubVersion(app.versionName)
+                    AppSource.GitHub -> LocalContext.current.gitHubVersion(app.appId, app.versionName)
                     AppSource.PlayStore -> app.creator
                 }
                 if (subtitle.isNotEmpty()) {

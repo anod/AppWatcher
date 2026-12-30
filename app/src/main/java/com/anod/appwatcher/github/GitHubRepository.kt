@@ -7,32 +7,78 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-// A slash cannot occur in an Android package name. Keep both watchlist keys stable across backups.
-internal const val GITHUB_PREFIX = "github:"
+// Release feed ids have a host prefix. A colon cannot occur in an Android package name.
+// Keep the ids stable across backups.
+internal const val RELEASE_FEED_GLOB = "*:*"
 
-internal class GitHubRepository private constructor(val name: String) {
-    val id = GITHUB_PREFIX + name.lowercase()
-    val releasesUrl = "https://github.com/$name/releases"
-    val feedUrl = "https://github.com/${name.lowercase()}/releases.atom"
+internal enum class ReleaseHost(val label: String, val prefix: String, val baseUrl: String) {
+    GitHub("GitHub", "github:", "https://github.com/"),
+    GitLab("GitLab", "gitlab:", "https://gitlab.com/")
+}
 
-    fun releaseUrl(tag: String): String = if (tag.isEmpty()) releasesUrl else "$releasesUrl/tag/${Uri.encode(tag)}"
+internal class GitHubRepository private constructor(val host: ReleaseHost, val name: String) {
+    // GitLab redirects paths with a different case, and feed requests do not follow redirects.
+    val id = host.prefix + if (host == ReleaseHost.GitHub) name.lowercase() else name
+    val owner = name.substringBefore('/')
+    val releasesUrl = when (host) {
+        ReleaseHost.GitHub -> "${host.baseUrl}$name/releases"
+        ReleaseHost.GitLab -> "${host.baseUrl}$name/-/releases"
+    }
+    val feedUrl = when (host) {
+        ReleaseHost.GitHub -> "${host.baseUrl}${name.lowercase()}/releases.atom"
+        ReleaseHost.GitLab -> "$releasesUrl.atom"
+    }
+    val iconUrl = when (host) {
+        ReleaseHost.GitHub -> "${host.baseUrl}$owner.png?size=128"
+        ReleaseHost.GitLab -> "${host.baseUrl}api/v4/projects/${Uri.encode(name)}/avatar"
+    }
+
+    // Input that parses back to this repository, for navigation and shared text.
+    val reference = when (host) {
+        ReleaseHost.GitHub -> name
+        ReleaseHost.GitLab -> host.baseUrl + name
+    }
+
+    fun releaseUrl(tag: String): String = when {
+        tag.isEmpty() -> releasesUrl
+        host == ReleaseHost.GitHub -> "$releasesUrl/tag/${Uri.encode(tag)}"
+        else -> "$releasesUrl/${Uri.encode(tag)}"
+    }
 
     companion object {
-        fun fromId(id: String): GitHubRepository? = if (id.startsWith(GITHUB_PREFIX)) parse(id.removePrefix(GITHUB_PREFIX)) else null
+        fun fromId(id: String): GitHubRepository? = when {
+            id.startsWith(ReleaseHost.GitHub.prefix) -> parse(id.removePrefix(ReleaseHost.GitHub.prefix))
+            id.startsWith(ReleaseHost.GitLab.prefix) -> parse(ReleaseHost.GitLab.baseUrl + id.removePrefix(ReleaseHost.GitLab.prefix))
+            else -> null
+        }
 
         private val repository = Regex(
             """(?:https://github\.com/)?([a-zA-Z0-9-]{1,39})/([a-zA-Z0-9_.-]{1,100})(?:/releases(?:\.atom|/latest|/tag/[^?#]+)?)?/?""",
             RegexOption.IGNORE_CASE
         )
 
+        // A project can be nested in subgroups. GitLab separates project pages with "/-/".
+        private val gitLabProject = Regex(
+            """https://gitlab\.com/((?:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}/){1,20}[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254})(?:/-/(?:releases(?:\.atom|/[^?#]+)?|tags(?:/[^?#]+)?))?/?""",
+            RegexOption.IGNORE_CASE
+        )
+
         fun parse(input: String): GitHubRepository? {
             val text = input.trim()
+            if (text.startsWith(ReleaseHost.GitLab.baseUrl, ignoreCase = true)) return parseGitLab(text)
             val url = text.startsWith("https://github.com/", ignoreCase = true)
             val path = if (url) text.substringBefore('?').substringBefore('#').removeSuffix(".git") else text
             val match = repository.matchEntire(path) ?: return null
             val (owner, repo) = match.destructured
             if (repo == "." || repo == "..") return null
-            return GitHubRepository("$owner/$repo")
+            return GitHubRepository(ReleaseHost.GitHub, "$owner/$repo")
+        }
+
+        private fun parseGitLab(url: String): GitHubRepository? {
+            val path = url.substringBefore('?').substringBefore('#').removeSuffix(".git")
+            val name = gitLabProject.matchEntire(path)?.groupValues?.get(1) ?: return null
+            if (name.split('/').any { it.endsWith('.') || it.endsWith(".atom") || it.endsWith(".git") }) return null
+            return GitHubRepository(ReleaseHost.GitLab, name)
         }
     }
 }
@@ -46,6 +92,7 @@ internal fun isRepositoryInput(text: String): Boolean =
         line.startsWith("obtainium:", ignoreCase = true) ||
             line.startsWith("https://apps.obtainium.imranr.dev/", ignoreCase = true) ||
             line.startsWith("https://github.com/", ignoreCase = true) ||
+            line.startsWith(ReleaseHost.GitLab.baseUrl, ignoreCase = true) ||
             GitHubRepository.parse(line) != null
     }
 

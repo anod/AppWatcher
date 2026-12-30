@@ -243,6 +243,34 @@ class GitHubReleaseTest {
     }
 
     @Test
+    fun gitLabLinksKeepProjectCaseAndParseReleaseFeeds() {
+        val project = "https://gitlab.com/droiddeck/DroidDeck"
+        val links = listOf("$project/-/releases/0.9.1", "$project/-/releases.atom", "$project/-/tags", "$project.git", "$project/")
+        for (link in links) {
+            val gitLab = requireNotNull(GitHubRepository.parse(link)) { link }
+            assertEquals("gitlab:droiddeck/DroidDeck", gitLab.id)
+            assertEquals("$project/-/releases.atom", gitLab.feedUrl)
+            assertEquals("$project/-/releases/v1%2Fbeta", gitLab.releaseUrl("v1/beta"))
+            assertEquals(SearchInput.GitHub(project), SearchInput.shared(link, ""))
+        }
+        assertEquals("group/sub/project", GitHubRepository.parse("https://gitlab.com/group/sub/project/-/releases")?.name)
+        assertEquals(project, GitHubRepository.fromId("gitlab:droiddeck/DroidDeck")?.reference)
+        assertEquals(null, GitHubRepository.parse("https://gitlab.com/single"))
+        assertEquals(null, GitHubRepository.parse("https://gitlab.com/group/-/releases"))
+        val xml = """
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry><id>$project/-/releases/v1%2Fbeta</id><updated>2026-12-29T00:20:08Z</updated>
+                <content type="html">&lt;p&gt;Notes&lt;/p&gt;</content></entry>
+              <entry><id>tag:github.com,2008:Repository/123/v1</id><updated>2026-06-02T10:00:00Z</updated></entry>
+            </feed>
+        """.trimIndent()
+        assertThrows(IOException::class.java) { parseReleases(xml.byteInputStream(), ReleaseHost.GitLab) }
+        val feed = parseReleases(xml.substringBefore("  <entry><id>tag:").plus("</feed>").byteInputStream(), ReleaseHost.GitLab)
+        assertEquals(listOf("v1/beta"), feed.map { it.tag })
+        assertEquals("<p>Notes</p>", feed.single().notes)
+    }
+
+    @Test
     fun searchPreviewsTheFeedWithoutWatchingAndReusesItForTheFirstBaseline() = runBlocking {
         var loads = 0
         val watchList = GitHubWatchList(db) {

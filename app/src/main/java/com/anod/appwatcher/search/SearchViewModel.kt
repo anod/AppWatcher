@@ -240,12 +240,12 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 return@launch
             }
             val repository = result.repositories.single()
-            viewState = viewState.copy(input = SearchInput.GitHub(repository.name))
+            viewState = viewState.copy(input = SearchInput.GitHub(repository.reference))
             val preview = try {
                 gitHubWatchList.search(repository)
             } catch (_: IOException) {
                 currentCoroutineContext().ensureActive()
-                viewState = viewState.copy(searchStatus = SearchStatus.GitHubError(repository.name))
+                viewState = viewState.copy(searchStatus = SearchStatus.GitHubError(repository.reference))
                 return@launch
             }
             database.apps().observeApp(repository.id).distinctUntilChanged().collect { saved ->

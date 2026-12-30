@@ -81,7 +81,7 @@ class SearchSurfacesUiTest {
             field.performTextReplacement("https://github.com/Owner/Project/releases.atom")
             compose.onNodeWithText(text(R.string.add_play_store)).assertIsNotEnabled()
             field.performImeAction()
-            waitForText(compose.activity.getString(R.string.github_version, "v1.2"))
+            waitForText(compose.activity.getString(R.string.github_version, "GitHub", "v1.2"))
             compose.onNode(isDialog()).assertDoesNotExist()
             compose.onNode(hasText("Owner/Project") and !hasSetTextAction()).performClick()
             waitForText("Notes for Owner/Project")
