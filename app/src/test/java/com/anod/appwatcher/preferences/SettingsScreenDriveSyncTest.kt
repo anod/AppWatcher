@@ -87,7 +87,7 @@ class SettingsScreenDriveSyncTest : SettingsScreenTestBase() {
 
         row("drive-sync-now").assertIsEnabled()
             .assert(hasText(context.getString(R.string.google_drive_choose_account)))
-            .assert(hasText(context.getString(R.string.google_drive_update_summary)))
+            .assert(hasText(context.getString(R.string.google_drive_sign_in_again_summary)))
     }
 
     @Test

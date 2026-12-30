@@ -29,7 +29,7 @@ internal fun DriveBackupDialog(prompt: DriveBackupPrompt, onEvent: (DriveBackupE
         is DriveBackupPrompt.Paused -> PausedDialog(prompt, onEvent)
         is DriveBackupPrompt.Connecting -> {
             key(prompt.request) {
-                DriveAccountPicker(prompt.account) { onEvent(DriveBackupEvent.AccountResult(prompt.request, it)) }
+                DriveAccountPicker(account = prompt.account) { onEvent(DriveBackupEvent.AccountResult(prompt.request, it)) }
             }
             ProgressDialog(message = R.string.google_drive_signing_in, onHide = null)
         }
@@ -88,7 +88,7 @@ private fun ConnectedDialog(prompt: DriveBackupPrompt.Connected, onEvent: (Drive
                         Text(stringResource(R.string.google_drive_backup_retry_later))
                     }
                 }
-                AccountRow(name = prompt.account.name)
+                AccountRow(name = prompt.account.name, note = null, onChange = null)
             }
         },
         confirmButton = {
@@ -119,7 +119,7 @@ private fun ProgressDialog(@StringRes message: Int, onHide: (() -> Unit)?) {
 }
 
 @Composable
-private fun AccountRow(name: String, note: String? = null, onChange: (() -> Unit)? = null) {
+private fun AccountRow(name: String, note: String?, onChange: (() -> Unit)?) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(
             imageVector = Icons.Filled.AccountCircle,

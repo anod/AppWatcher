@@ -72,8 +72,11 @@ class DriveBackupPromptViewModelTest {
                 single { NetworkConnectivity(app) }
                 single { UploadServiceContentObserver(app, preferences) }
                 single { DriveSyncProblems(ApplicationContext(app), notifications, preferences) }
+                single { DriveBackupSync { sync(it) } }
             })
         }
+        // The account Google Sign-In remembered for Drive backup before the upgrade.
+        Storage.getInstance(app).saveDefaultGoogleSignInAccount(GoogleSignInAccount.fromAccount(legacy), GoogleSignInOptions.DEFAULT_SIGN_IN)
         preferences.isDriveSyncEnabled = true
         preferences.lastDriveSyncTime = 123L
     }
@@ -86,8 +89,8 @@ class DriveBackupPromptViewModelTest {
         appScope.cancel()
     }
 
-    private fun start(legacyAccount: Account? = legacy) {
-        viewModel = DriveBackupPromptViewModel(savedState, legacyAccount = { legacyAccount }, sync = { sync(it) })
+    private fun start() {
+        viewModel = DriveBackupPromptViewModel(savedState)
         viewModelStore.put("drive-backup-${System.nanoTime()}", viewModel)
     }
 
@@ -111,21 +114,10 @@ class DriveBackupPromptViewModelTest {
     private fun scheduledUploads() = WorkManager.getInstance(app).getWorkInfosForUniqueWork("GDriveUpload").get()
 
     @Test
-    fun updateProposesTheAccountRememberedByGoogleSignIn() {
-        Storage.getInstance(app).saveDefaultGoogleSignInAccount(GoogleSignInAccount.fromAccount(legacy), GoogleSignInOptions.DEFAULT_SIGN_IN)
-        viewModel = DriveBackupPromptViewModel(savedState, sync = { sync(it) })
-        viewModelStore.put("drive-backup", viewModel)
-
-        send(DriveBackupEvent.Check)
-
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy), prompt)
-    }
-
-    @Test
     fun updateAsksToSignInAgainAndConfirmsTheFirstBackupWithTheRememberedAccount() {
         start()
         send(DriveBackupEvent.Check)
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy, error = null), prompt)
 
         send(DriveBackupEvent.Connect(legacy))
         assertEquals(legacy, (prompt as DriveBackupPrompt.Connecting).account)
@@ -189,10 +181,10 @@ class DriveBackupPromptViewModelTest {
         preferences.isDriveAccountSignInRequired = true
         start()
         send(DriveBackupEvent.Check)
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing, error = null), prompt)
 
         connect(null, DriveSignInResult.Canceled)
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing, error = null), prompt)
 
         connect(null, DriveSignInResult.Failed(CommonStatusCodes.NETWORK_ERROR))
         send(DriveBackupEvent.Check)

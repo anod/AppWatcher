@@ -273,7 +273,7 @@
     <string name="google_drive_choose_account">Choose Google Drive account</string>
     <string name="google_drive_sign_in_again_title">Sign in to Google Drive again</string>
     <string name="google_drive_sign_in_again_message">Backup is paused until you sign in.</string>
-    <string name="google_drive_update_summary">Sign in to Google Drive again to resume backup.</string>
+    <string name="google_drive_sign_in_again_summary">Sign in to Google Drive again to resume backup.</string>
     <string name="google_drive_account_missing_message">Backup is paused. Choose another account.</string>
     <string name="google_drive_account_not_on_device">Not on this device</string>
     <string name="google_drive_sign_in">Sign in</string>

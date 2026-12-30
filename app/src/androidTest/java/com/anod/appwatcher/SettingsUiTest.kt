@@ -91,7 +91,7 @@ class SettingsUiTest {
         robot.open()
         val settingsTitle = context.getString(R.string.google_drive_choose_account)
         robot.scrollTo(settingsTitle)
-        compose.onNode(hasText(settingsTitle) and hasText(context.getString(R.string.google_drive_update_summary))).assertIsDisplayed()
+        compose.onNode(hasText(settingsTitle) and hasText(context.getString(R.string.google_drive_sign_in_again_summary))).assertIsDisplayed()
         support.returnToWatchList()
 
         compose.onNode(hasText(title) and hasAnyAncestor(isDialog())).assertDoesNotExist()

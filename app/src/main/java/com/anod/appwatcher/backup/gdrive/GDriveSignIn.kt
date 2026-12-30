@@ -95,7 +95,7 @@ internal fun driveConsentResult(account: Account, result: ActivityResult, extrac
 
 /** Authorizes Drive backup for [account], or for the account the user picks when it is null. */
 @Composable
-internal fun DriveAccountPicker(account: Account? = null, onResult: (DriveSignInResult) -> Unit) {
+internal fun DriveAccountPicker(account: Account?, onResult: (DriveSignInResult) -> Unit) {
     val activity = checkNotNull(LocalActivity.current)
     val client = remember(activity) { Identity.getAuthorizationClient(activity) }
     val currentOnResult by rememberUpdatedState(onResult)

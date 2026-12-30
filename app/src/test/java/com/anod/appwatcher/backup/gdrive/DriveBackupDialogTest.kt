@@ -49,7 +49,7 @@ class DriveBackupDialogTest {
 
     @Test
     fun updateAsksToSignInAgainWithTheRememberedAccount() {
-        show(DriveBackupPrompt.Paused(DriveBackupPause.Update, account))
+        show(DriveBackupPrompt.Paused(DriveBackupPause.Update, account, error = null))
 
         text(R.string.google_drive_sign_in_again_title).assertIsDisplayed()
         text(R.string.google_drive_sign_in_again_message).assertIsDisplayed()
@@ -76,7 +76,7 @@ class DriveBackupDialogTest {
 
     @Test
     fun firstBackupResultConfirmsTheAccountOrOffersARetry() {
-        show(DriveBackupPrompt.Connected(account))
+        show(DriveBackupPrompt.Connected(account, error = null))
 
         text(R.string.google_drive_backup_resumed_title).assertIsDisplayed()
         compose.onNodeWithText(account.name).assertIsDisplayed()

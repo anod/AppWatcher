@@ -1,6 +1,7 @@
 package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
+import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
@@ -17,25 +18,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
-import org.koin.core.parameter.parametersOf
-import org.koin.java.KoinJavaComponent
 
 /** Why Drive backup is switched on but paused until the user confirms an account. */
 internal enum class DriveBackupPause { Update, AccountMissing }
+
+/** Backs up the watch list to Google Drive with [account]. */
+internal fun interface DriveBackupSync {
+    suspend fun sync(account: Account)
+}
 
 @Immutable
 internal sealed interface DriveBackupPrompt {
     data object Hidden : DriveBackupPrompt
 
     /** Asks to sign in again to resume backup, proposing [account] when known. */
-    data class Paused(val pause: DriveBackupPause, val account: Account?, @StringRes val error: Int? = null) : DriveBackupPrompt
+    data class Paused(val pause: DriveBackupPause, val account: Account?, @StringRes val error: Int?) : DriveBackupPrompt
 
     data class Connecting(val request: Int, val account: Account?) : DriveBackupPrompt
 
     data class BackingUp(val account: Account) : DriveBackupPrompt
 
     /** Backup is on for [account]; [error] tells why the first backup has not finished yet. */
-    data class Connected(val account: Account, @StringRes val error: Int? = null) : DriveBackupPrompt
+    data class Connected(val account: Account, @StringRes val error: Int?) : DriveBackupPrompt
 }
 
 internal sealed interface DriveBackupEvent {
@@ -53,13 +57,12 @@ private const val REQUEST = "driveBackupRequest"
 private const val REQUEST_ACCOUNT = "driveBackupRequestAccount"
 
 /** Resumes paused Drive backup in place: proposes the account, connects it and confirms with a first backup. */
-internal class DriveBackupPromptViewModel(
-    private val savedState: SavedStateHandle,
-    private val legacyAccount: () -> Account? = { legacyDriveAccount(KoinJavaComponent.getKoin().get()) },
-    private val sync: suspend (Account) -> Unit = { account -> KoinJavaComponent.getKoin().get<GDriveSync> { parametersOf(account) }.doSync() }
-) : BaseFlowViewModel<DriveBackupPrompt, DriveBackupEvent, Nothing>(), KoinComponent {
+internal class DriveBackupPromptViewModel(private val savedState: SavedStateHandle) :
+    BaseFlowViewModel<DriveBackupPrompt, DriveBackupEvent, Nothing>(), KoinComponent {
+    private val context: Context by inject()
     private val prefs: Preferences by inject()
     private val driveSyncProblems: DriveSyncProblems by inject()
+    private val driveBackupSync: DriveBackupSync by inject()
     private val observer: UploadServiceContentObserver by inject()
     private val database: AppsDatabase by inject()
     private val network: NetworkConnectivity by inject()
@@ -89,17 +92,17 @@ internal class DriveBackupPromptViewModel(
 
     private fun check() {
         when (viewState) {
-            DriveBackupPrompt.Hidden -> if (isPaused && !prefs.isDriveAccountPromptDismissed) viewState = paused()
+            DriveBackupPrompt.Hidden -> if (isPaused && !prefs.isDriveAccountPromptDismissed) viewState = paused(null)
             // Keep an error shown after the chooser returns; hide only once backup was resumed or turned off elsewhere.
             is DriveBackupPrompt.Paused -> if (!isPaused) viewState = DriveBackupPrompt.Hidden
             else -> Unit
         }
     }
 
-    private fun paused(@StringRes error: Int? = null): DriveBackupPrompt = if (!isPaused) {
+    private fun paused(@StringRes error: Int?): DriveBackupPrompt = if (!isPaused) {
         DriveBackupPrompt.Hidden
     } else if (prefs.isDriveAccountUpdateRequired) {
-        DriveBackupPrompt.Paused(DriveBackupPause.Update, legacyAccount(), error)
+        DriveBackupPrompt.Paused(DriveBackupPause.Update, legacyDriveAccount(context), error)
     } else {
         DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, prefs.driveAccount, error)
     }
@@ -129,29 +132,29 @@ internal class DriveBackupPromptViewModel(
                 backUp(result.account)
                 return
             } else {
-                paused()
+                paused(null)
             }
             is DriveSignInResult.Failed -> {
                 AppLog.w("Google Drive sign-in failed: status=${result.code}", TAG)
                 paused(result.message)
             }
-            DriveSignInResult.Canceled -> paused()
+            DriveSignInResult.Canceled -> paused(null)
         }
     }
 
     private fun backUp(account: Account) {
         val session = driveSyncProblems.syncSession(TAG)
         if (session == null) {
-            viewState = paused()
+            viewState = paused(null)
             return
         }
         viewState = DriveBackupPrompt.BackingUp(account)
         viewModelScope.launch {
             viewState = try {
-                if (driveSyncProblems.runSync(session, sync)) {
-                    DriveBackupPrompt.Connected(account)
+                if (driveSyncProblems.runSync(session, driveBackupSync::sync)) {
+                    DriveBackupPrompt.Connected(account, null)
                 } else {
-                    paused()
+                    paused(null)
                 }
             } catch (e: CancellationException) {
                 throw e
