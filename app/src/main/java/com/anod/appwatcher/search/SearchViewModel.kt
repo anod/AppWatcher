@@ -8,6 +8,8 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.paging.Pager
@@ -32,6 +34,7 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.database.observePackages
+import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
 import com.anod.appwatcher.github.isRepositoryInput
 import com.anod.appwatcher.github.parseRepositories
@@ -71,7 +74,7 @@ sealed interface SearchStatus {
     data class DetailsAvailable(val listItem: ListItem) : SearchStatus
     data class GitHubResult(val app: App, val isWatched: Boolean) : SearchStatus
     data class GitHubError(val query: String) : SearchStatus
-    data class GitHubDialog(val state: GitHubDialogState) : SearchStatus
+    data class GitHubDialog(val state: GitHubDialogState, val generation: Int = 0) : SearchStatus
     data object Add : SearchStatus
     data class NoNetwork(val query: String) : SearchStatus
     data class Error(val query: String) : SearchStatus
@@ -138,8 +141,13 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
     private var pendingPlayQuery: SearchInput.PlayStore? = null
+    private var gitHubDialogGeneration = 0
+    internal val gitHubImportOwner = object : ViewModelStoreOwner {
+        override val viewModelStore = ViewModelStore()
+    }
 
     override fun onCleared() {
+        gitHubImportOwner.viewModelStore.clear()
         searchJob?.cancel()
         accountInitializationJob?.cancel()
     }
@@ -156,7 +164,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 if (isRepositoryInput(text)) {
                     onSearchRequest(SearchInput.GitHub(text))
                 } else {
-                    beginSearch(viewState.input, SearchStatus.GitHubDialog(GitHubDialogState.Entry("", "")))
+                    beginSearch(viewState.input, SearchStatus.GitHubDialog(GitHubDialogState.Entry("", ""), ++gitHubDialogGeneration))
                 }
             }
             is SearchViewEvent.SearchGitHub -> onSearchRequest(SearchInput.GitHub(event.query))
@@ -207,6 +215,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     }
 
     private fun beginSearch(input: SearchInput, status: SearchStatus) {
+        gitHubImportOwner.viewModelStore.clear()
         searchJob?.cancel()
         pendingPlayQuery = null
         viewState = viewState.copy(input = input, searchStatus = status)
@@ -228,14 +237,14 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     }
 
     private fun showGitHubDialog(state: GitHubDialogState) {
-        viewState = viewState.copy(searchStatus = SearchStatus.GitHubDialog(state))
+        viewState = viewState.copy(searchStatus = SearchStatus.GitHubDialog(state, ++gitHubDialogGeneration))
     }
 
     private fun searchGitHub(input: String) {
         viewState = viewState.copy(input = SearchInput.GitHub(""), searchStatus = SearchStatus.Loading)
         searchJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { parseRepositories(input) }
-            if (result.repositories.size != 1 || result.skipped > 0) {
+            if (result.repositories.size != 1 || result.skipped > 0 || GitHubRepository.parse(input) == null) {
                 showGitHubDialog(result.importPreview(context, database))
                 return@launch
             }

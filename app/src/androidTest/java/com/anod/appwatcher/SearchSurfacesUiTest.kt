@@ -11,19 +11,24 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.github.GitHubRelease
+import com.anod.appwatcher.github.GitHubRepository
 import com.anod.appwatcher.github.GitHubWatchList
 import java.time.Instant
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -73,9 +78,16 @@ class SearchSurfacesUiTest {
         field.assertIsFocused()
         val koin = getKoin()
         val original = koin.get<GitHubWatchList>()
-        val fake = GitHubWatchList(koin.get<AppsDatabase>()) { repo ->
+        val originalDatabase = koin.get<AppsDatabase>()
+        val database = Room.inMemoryDatabaseBuilder(compose.activity.applicationContext, AppsDatabase::class.java).build()
+        val fake = GitHubWatchList(database) { repo ->
             listOf(GitHubRelease("v1.2", Instant.EPOCH, "Notes for ${repo.name}"))
         }
+        val watched = "ImranR98/Obtainium"
+        val unwatched = "TeamNewPipe/NewPipe"
+        val other = "AntennaPod/AntennaPod"
+        runBlocking { fake.add(requireNotNull(GitHubRepository.parse(watched))) }
+        koin.declare(database)
         koin.declare(fake)
         try {
             field.performTextReplacement("https://github.com/Owner/Project/releases.atom")
@@ -83,19 +95,48 @@ class SearchSurfacesUiTest {
             field.performImeAction()
             waitForText(compose.activity.getString(R.string.github_version, "v1.2"))
             compose.onNode(isDialog()).assertDoesNotExist()
+            val searchTitle = compose.onNode(hasText("Owner/Project") and !hasSetTextAction(), useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot
             compose.onNode(hasText("Owner/Project") and !hasSetTextAction()).performClick()
             waitForText("Notes for Owner/Project")
             compose.onNodeWithContentDescription(text(R.string.back)).performClick()
             waitForText("Owner/Project")
 
-            field.performTextReplacement("""{"apps":[{"url":"https://github.com/Other/Repo"},{"url":"https://github.com/Two/Apps"}]}""")
+            field.performTextReplacement(
+                """{"apps":[{"url":"https://github.com/$watched"},{"url":"https://github.com/$unwatched"},{"url":"https://github.com/$other"}]}"""
+            )
             compose.onNodeWithContentDescription(text(R.string.add_submit)).performClick()
             waitForText(text(R.string.github_review))
-            assertTextExists(compose.activity.getString(R.string.github_import_count, 2))
-            compose.onNodeWithText("Other/Repo").performClick()
+            assertTextExists(text(R.string.watching))
+            val watchedTitle = compose.onNodeWithText(watched, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            val newTitle = compose.onNodeWithText(unwatched, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertEquals("Repository titles should have the same left edge", newTitle.left, watchedTitle.left, 0.5f)
+            assertEquals("Import results should use the normal search inset", searchTitle.left, newTitle.left, 0.5f)
+            compose.onNodeWithText(compose.activity.getString(R.string.github_import_count, 0)).assertDoesNotExist()
+
+            compose.onNodeWithText(unwatched).performClick()
+            waitForText("Notes for $unwatched")
+            compose.onNodeWithContentDescription(text(R.string.back)).performClick()
+            waitForText(text(R.string.github_review))
+
+            compose.onNodeWithText(other).performTouchInput { longClick() }
             assertTextExists(compose.activity.getString(R.string.github_import_count, 1))
+            compose.onNodeWithText(watched).performClick()
+            assertTextExists(compose.activity.getString(R.string.github_import_count, 1))
+            compose.onNodeWithContentDescription(text(R.string.all)).performClick()
+            assertTextExists(compose.activity.getString(R.string.github_import_count, 2))
+            compose.onNodeWithContentDescription(text(R.string.none)).performClick()
+            compose.onNodeWithText(compose.activity.getString(R.string.github_import_count, 0)).assertIsNotEnabled()
+            compose.onNodeWithText(other).performClick()
+            assertTextExists(compose.activity.getString(R.string.github_import_count, 1))
+            compose.onNodeWithContentDescription(text(R.string.back)).performClick()
+            waitForText(text(R.string.github_review))
+            compose.onNodeWithText(compose.activity.getString(R.string.github_import_count, 0)).assertDoesNotExist()
         } finally {
+            compose.activityRule.scenario.close()
+            koin.declare(originalDatabase)
             koin.declare(original)
+            database.close()
         }
     }
 

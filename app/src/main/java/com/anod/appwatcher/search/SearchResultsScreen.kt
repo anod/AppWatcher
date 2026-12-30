@@ -71,6 +71,7 @@ import com.anod.appwatcher.compose.SearchTopBar
 import com.anod.appwatcher.compose.SearchTopBarEvent
 import com.anod.appwatcher.compose.SearchTopBarState
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.AppIconLoader
@@ -116,34 +117,40 @@ fun SearchResultsScreenScene(
         theme = theme,
         transparentSystemUi = true
     ) {
-        SearchResultsScreen(
-            screenState = screenState,
-            pagingDataFlow = viewModel::pagingData,
-            onEvent = viewModel::handleEvent,
-            viewActions = viewModel.viewActions,
-            onShowDialog = { dialog ->
-                when (dialog) {
-                    is AccountSelectionDialogData -> accountSelectionRequest.launch(dialog.currentAccount)
-                    SearchNotificationPermission -> if (isPostNotificationsPermissionRequired()) {
-                        permission.launch(postNotificationsPermissionRequestInput())
-                    } else {
-                        viewModel.handleEvent(SearchViewEvent.NotificationPermissionResult(prefs.areNotificationsEnabled))
+        val searchContent: @Composable () -> Unit = {
+            SearchResultsScreen(
+                screenState = screenState,
+                pagingDataFlow = viewModel::pagingData,
+                onEvent = viewModel::handleEvent,
+                viewActions = viewModel.viewActions,
+                onShowDialog = { dialog ->
+                    when (dialog) {
+                        is AccountSelectionDialogData -> accountSelectionRequest.launch(dialog.currentAccount)
+                        SearchNotificationPermission -> if (isPostNotificationsPermissionRequired()) {
+                            permission.launch(postNotificationsPermissionRequestInput())
+                        } else {
+                            viewModel.handleEvent(SearchViewEvent.NotificationPermissionResult(prefs.areNotificationsEnabled))
+                        }
                     }
-                }
-            },
-            navigateBack = navigateBack,
-            navigateTo = navigateTo
-        )
+                },
+                navigateBack = navigateBack,
+                navigateTo = navigateTo
+            )
+        }
         val status = screenState.searchStatus
         if (status is SearchStatus.GitHubDialog) {
-            key(status.state) {
+            key(status) {
                 GitHubDialog(
                     initialState = status.state,
+                    viewModelStoreOwner = viewModel.gitHubImportOwner,
                     onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissGitHub) },
                     onSearch = { viewModel.handleEvent(SearchViewEvent.SearchGitHub(it)) },
-                    onSuccess = navigateBack
+                    onOpenRepository = { navigateTo(SceneNavKey.AppDetails(it)) },
+                    searchContent = searchContent
                 )
             }
+        } else {
+            searchContent()
         }
     }
 }

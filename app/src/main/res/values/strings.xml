@@ -96,6 +96,7 @@
     <string name="github_input">Owner/repo or link</string>
     <string name="github_import">Import from Obtainium</string>
     <string name="github_import_count">Add (%1$d)</string>
+    <string name="github_import_tags_count">Tags (%1$d)</string>
     <string name="github_import_preview">Skipped: %1$d (unsupported or duplicate)</string>
     <string name="github_invalid">No valid GitHub repositories found.</string>
     <string name="github_add_failed">Could not read the release feed. Check the repository and your connection.</string>

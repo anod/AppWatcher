@@ -2,6 +2,9 @@ package com.anod.appwatcher.watchlist
 
 import android.content.res.Configuration.UI_MODE_NIGHT_YES
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +39,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -44,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -55,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -348,7 +356,8 @@ private fun AppItem(
                     AppIconImage(
                         app = app,
                         contentDescription = app.title,
-                        appIconLoader = appIconLoader
+                        appIconLoader = appIconLoader,
+                        modifier = Modifier.selectedIconScale(itemSelection)
                     )
                     SelectedIcon(
                         modifier = Modifier
@@ -356,7 +365,7 @@ private fun AppItem(
                             .placeholder(
                                 visible = status == "p",
                                 color = MaterialTheme.colorScheme.primary,
-                                shape = MaterialTheme.shapes.small
+                                shape = CircleShape
                             ),
                         itemSelection = itemSelection,
                         tint = if (status == "e") MaterialTheme.colorScheme.error else Color.Unspecified
@@ -431,21 +440,43 @@ private fun AppItem(
 }
 
 @Composable
-private fun SelectedIcon(itemSelection: AppItemSelection, modifier: Modifier = Modifier, tint: Color = Color.Unspecified) {
+internal fun SelectedIcon(itemSelection: AppItemSelection, modifier: Modifier = Modifier, tint: Color = Color.Unspecified) {
     AnimatedVisibility(
-        modifier = modifier,
+        modifier = Modifier.offset(x = 4.dp, y = 4.dp).then(modifier),
         visible = itemSelection == AppItemSelection.Selected,
-        enter = fadeIn() + scaleIn(),
-        exit = fadeOut() + scaleOut(),
+        enter = fadeIn() + scaleIn(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)),
+        exit = fadeOut() + scaleOut(animationSpec = spring(stiffness = Spring.StiffnessMedium)),
         label = "SelectedIconVisibility"
-
     ) {
-        Icon(
-            modifier = Modifier.size(18.dp),
-            painter = painterResource(id = R.drawable.ic_check_circle_selected_18dp),
-            contentDescription = stringResource(id = R.string.selected),
-            tint = tint
-        )
+        val container = if (tint.isSpecified) tint else MaterialTheme.colorScheme.primary
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .background(color = MaterialTheme.colorScheme.surface, shape = CircleShape)
+                .padding(2.dp)
+                .background(color = container, shape = CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                modifier = Modifier.size(14.dp),
+                imageVector = Icons.Filled.Check,
+                contentDescription = stringResource(id = R.string.selected),
+                tint = contentColorFor(container)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.selectedIconScale(itemSelection: AppItemSelection): Modifier {
+    val scale by animateFloatAsState(
+        targetValue = if (itemSelection == AppItemSelection.Selected) 0.86f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "SelectedIconScale"
+    )
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
     }
 }
 

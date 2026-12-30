@@ -4,6 +4,7 @@ import android.net.Uri
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -37,7 +38,7 @@ internal class GitHubRepository private constructor(val name: String) {
     }
 }
 
-internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int)
+internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int, val title: String? = null)
 
 // Recognize even malformed exports and links before they can reach Play search.
 internal fun isRepositoryInput(text: String): Boolean =
@@ -53,8 +54,15 @@ private const val OBTAINIUM_REDIRECT = "https://apps.obtainium.imranr.dev/redire
 
 internal fun parseRepositories(input: String): RepositoryImport {
     val text = input.trim()
+    var title: String? = null
     val candidates = if (text.startsWith("{") || text.startsWith("[")) {
-        obtainiumRepositories(text)
+        val root = parseJson(text)
+        title = (root as? JsonObject)?.let { obj ->
+            listOf("title", "name").firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        obtainiumRepositories(root)
     } else {
         text.lines().filterNot { it.isBlank() }.flatMap { line ->
             val trimmed = line.trim()
@@ -68,7 +76,7 @@ internal fun parseRepositories(input: String): RepositoryImport {
                 val data = uri.getQueryParameter("url") ?: uri.path.orEmpty().removePrefix("/")
                 when (uri.host) {
                     "add" -> listOf(GitHubRepository.parse(data))
-                    "app", "apps" -> obtainiumRepositories(data)
+                    "app", "apps" -> obtainiumRepositories(parseJson(data))
                     else -> listOf(null)
                 }
             } else {
@@ -77,15 +85,16 @@ internal fun parseRepositories(input: String): RepositoryImport {
         }
     }
     val repositories = candidates.filterNotNull().distinctBy { it.id }
-    return RepositoryImport(repositories, candidates.size - repositories.size)
+    return RepositoryImport(repositories, candidates.size - repositories.size, title)
 }
 
-private fun obtainiumRepositories(text: String): List<GitHubRepository?> {
-    val root = try {
-        Json.parseToJsonElement(text)
-    } catch (_: SerializationException) {
-        return listOf(null)
-    }
+private fun parseJson(text: String): JsonElement? = try {
+    Json.parseToJsonElement(text)
+} catch (_: SerializationException) {
+    null
+}
+
+private fun obtainiumRepositories(root: JsonElement?): List<GitHubRepository?> {
     val apps = when (root) {
         is JsonArray -> root
         is JsonObject -> root["apps"] as? JsonArray ?: listOf(root)

@@ -199,17 +199,45 @@ class GitHubReleaseTest {
     }
 
     @Test
-    fun obtainiumPreviewSelectsOnlyNewOrRemovedRepositories() = runBlocking {
+    fun obtainiumPreviewStartsUnselectedAndDistinguishesWatchedRepositories() = runBlocking {
         assertTrue(harness.gitHub.add(repo))
         val input = parseRepositories("""{"schemaVersion":2,"apps":[{"url":"https://github.com/owner/project"},{"url":"https://github.com/New/Repo"}]}""")
         val context = ApplicationProvider.getApplicationContext<Application>()
         val preview = input.importPreview(context, db) as GitHubDialogState.Review
         assertEquals(setOf(repo.id), preview.watched)
-        assertEquals(setOf("github:new/repo"), preview.selected)
+        assertTrue(preview.selected.isEmpty())
         assertTrue(preview.message.isEmpty())
         db.apps().updateStatus(requireNotNull(db.apps().loadApp(repo.id)).rowId, App.STATUS_DELETED)
         val removed = input.importPreview(context, db) as GitHubDialogState.Review
-        assertEquals(setOf(repo.id, "github:new/repo"), removed.selected)
+        assertTrue(removed.watched.isEmpty())
+        assertTrue(removed.selected.isEmpty())
+    }
+
+    @Test
+    fun obtainiumPreviewTitleUsesExportTitleThenFileName() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val apps = """"apps":[{"url":"https://github.com/owner/project"}]"""
+        val titled = parseRepositories("""{"title":" My apps ",$apps}""").importPreview(context, db, "export.json") as GitHubDialogState.Review
+        assertEquals("My apps", titled.title)
+        val untitled = parseRepositories("{$apps}").importPreview(context, db, "export.json") as GitHubDialogState.Review
+        assertEquals("", untitled.title)
+        assertEquals("export.json", untitled.fileName)
+        val blankTitle = parseRepositories("""{"title":" ","name":"Named",$apps}""").importPreview(context, db, "export.json") as GitHubDialogState.Review
+        assertEquals("Named", blankTitle.title)
+    }
+
+    @Test
+    fun bulkImportOnlyTagsRepositoriesSuccessfullyAddedByTheBatch() = runBlocking {
+        val added = requireNotNull(GitHubRepository.parse("owner/new"))
+        val failed = requireNotNull(GitHubRepository.parse("owner/failure"))
+        assertTrue(harness.gitHub.add(repo))
+        errors[failed.id] = IOException("Unavailable")
+        val tagId = db.tags().insert("Imported", 0).toInt()
+
+        val result = harness.gitHub.addAll(listOf(repo, added, failed), setOf(tagId))
+
+        assertEquals(GitHubWatchList.ImportResult(1, 1, setOf(failed.id)), result)
+        assertEquals(listOf(added.id to tagId), db.appTags().load().map { it.appId to it.tagId })
     }
 
     @Test

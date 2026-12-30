@@ -2,6 +2,7 @@ package com.anod.appwatcher.github
 
 import androidx.room.withTransaction
 import com.anod.appwatcher.database.AppListTable
+import com.anod.appwatcher.database.AppTagsTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.contentValues
 import com.anod.appwatcher.database.entities.App
@@ -62,13 +63,16 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
     }
 
-    suspend fun add(repository: GitHubRepository): Boolean = add(repository.toApp()) { feed.load(repository) }
+    suspend fun add(repository: GitHubRepository): Boolean = add(repository, emptySet())
 
-    suspend fun addAll(repositories: List<GitHubRepository>): ImportResult {
+    private suspend fun add(repository: GitHubRepository, tagIds: Set<Int>): Boolean =
+        add(repository.toApp(), tagIds) { feed.load(repository) }
+
+    suspend fun addAll(repositories: List<GitHubRepository>, tagIds: Set<Int> = emptySet()): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
             batch.mapConcurrent { repository ->
                 try {
-                    if (add(repository)) Addition.Added else Addition.Duplicate
+                    if (add(repository, tagIds)) Addition.Added else Addition.Duplicate
                 } catch (_: IOException) {
                     Addition.Failed(repository.id)
                 }
@@ -81,26 +85,7 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         )
     }
 
-    private fun GitHubRepository.toApp() = App(
-        rowId = -1,
-        appId = id,
-        packageName = id,
-        versionNumber = 0,
-        versionName = "",
-        title = name,
-        creator = name.substringBefore('/'),
-        iconUrl = "https://github.com/${name.substringBefore('/')}.png?size=128",
-        status = App.STATUS_NORMAL,
-        uploadDate = "",
-        price = Price("", "", 0),
-        detailsUrl = releasesUrl,
-        uploadTime = 0L,
-        appType = "github",
-        syncTime = 0L,
-        recentFlag = false
-    )
-
-    private suspend fun add(app: App, load: suspend (rewatch: Boolean) -> List<GitHubRelease>): Boolean {
+    private suspend fun add(app: App, tagIds: Set<Int> = emptySet(), load: suspend (rewatch: Boolean) -> List<GitHubRelease>): Boolean {
         val existing = database.apps().loadApp(app.appId)
         if (existing != null && existing.status != App.STATUS_DELETED) return false
         val releases = load(existing != null)
@@ -110,6 +95,11 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
             check(rowId > 0)
             database.changelog().deleteForApp(app.appId)
             save(app.copy(rowId = rowId), releases, initial = true, noNewDetails = false)
+            if (tagIds.isNotEmpty()) {
+                for (tagId in database.tags().loadIds().filter { it in tagIds }) {
+                    check(AppTagsTable.Queries.insert(tagId, app.appId, database) > 0)
+                }
+            }
             true
         }
     }
@@ -273,3 +263,22 @@ internal class GitHubWatchList(private val database: AppsDatabase, private val f
         val numericTag = Regex("""[vV]?(\d+(?:\.\d+)*)""")
     }
 }
+
+internal fun GitHubRepository.toApp() = App(
+    rowId = -1,
+    appId = id,
+    packageName = id,
+    versionNumber = 0,
+    versionName = "",
+    title = name,
+    creator = name.substringBefore('/'),
+    iconUrl = "https://github.com/${name.substringBefore('/')}.png?size=128",
+    status = App.STATUS_NORMAL,
+    uploadDate = "",
+    price = Price("", "", 0),
+    detailsUrl = releasesUrl,
+    uploadTime = 0L,
+    appType = "github",
+    syncTime = 0L,
+    recentFlag = false
+)

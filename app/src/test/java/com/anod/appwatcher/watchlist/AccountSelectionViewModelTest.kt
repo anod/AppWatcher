@@ -652,6 +652,7 @@ class AccountSelectionViewModelTest {
         val store = ViewModelStore()
         store.put("import", dialog)
         try {
+            dialog.handleEvent(GitHubDialogEvent.SelectAll(true))
             dialog.handleEvent(GitHubDialogEvent.Add)
             withTimeout(5_000) {
                 while (database.apps().gitHubApps().size < 4) {
@@ -664,6 +665,43 @@ class AccountSelectionViewModelTest {
         }
         assertEquals(4, database.apps().gitHubApps().size)
         assertEquals(1, WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncScheduler.TAG).get().size)
+    }
+
+    @Test
+    fun importSelectionDropsRepositoriesWatchedElsewhereAndForgetsTagsOnExit() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val import = parseRepositories("Owner/A\nOwner/B")
+        val dialog = GitHubDialogViewModel(import.importPreview(context, database))
+        val store = ViewModelStore()
+        store.put("import", dialog)
+        val tagId = database.tags().insert("Imported", 0).toInt()
+        suspend fun awaitReview(predicate: (GitHubDialogState.Review) -> Boolean): GitHubDialogState.Review = withTimeout(5_000) {
+            var review = dialog.viewState as GitHubDialogState.Review
+            while (!predicate(review)) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+                review = dialog.viewState as GitHubDialogState.Review
+            }
+            review
+        }
+        try {
+            dialog.handleEvent(GitHubDialogEvent.SelectAll(true))
+            awaitReview { review -> review.tags.any { it.id == tagId } }
+            dialog.handleEvent(GitHubDialogEvent.ToggleTag(tagId))
+            assertEquals(setOf(tagId), (dialog.viewState as GitHubDialogState.Review).selectedTags)
+
+            val watched = import.repositories.first()
+            assertTrue(GitHubWatchList(database) { emptyList() }.add(watched))
+            val review = awaitReview { watched.id in it.watched }
+            assertEquals(setOf(import.repositories.last().id), review.selected)
+
+            dialog.handleEvent(GitHubDialogEvent.SelectionMode(false))
+            val exited = dialog.viewState as GitHubDialogState.Review
+            assertTrue(exited.selected.isEmpty())
+            assertTrue(exited.selectedTags.isEmpty())
+        } finally {
+            store.clear()
+        }
     }
 
     @Test
@@ -725,7 +763,7 @@ class AccountSelectionViewModelTest {
         search.handleEvent(SearchViewEvent.OpenGitHub)
         assertTrue(tokenProvider.firstInterrupted.await(2, TimeUnit.SECONDS))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(SearchStatus.GitHubDialog(GitHubDialogState.Entry("", "")), search.viewState.searchStatus)
+        assertEquals(GitHubDialogState.Entry("", ""), (search.viewState.searchStatus as SearchStatus.GitHubDialog).state)
         search.handleEvent(SearchViewEvent.DismissGitHub)
         assertEquals("example app", search.viewState.searchQuery)
     }
@@ -779,6 +817,15 @@ class AccountSelectionViewModelTest {
         assertEquals(GitHubDialogState.Entry("", context.getString(R.string.github_invalid)), dialog.state)
         assertEquals("", search.viewState.searchQuery)
         assertTrue(tokenProvider.requestedAccounts.isEmpty())
+
+        search.handleEvent(SearchViewEvent.OnSearchEnter("""{"apps":[{"url":"unsupported"}]}"""))
+        withTimeout(5_000) {
+            while ((search.viewState.searchStatus as? SearchStatus.GitHubDialog)?.generation in setOf(null, dialog.generation)) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertEquals(dialog.state, (search.viewState.searchStatus as SearchStatus.GitHubDialog).state)
     }
 
     @Test

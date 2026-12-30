@@ -1,7 +1,8 @@
 package com.anod.appwatcher.search
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.toUpperCase
@@ -37,24 +40,46 @@ import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.details.gitHubVersion
 import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.date.UploadDateParserCache
+import com.anod.appwatcher.watchlist.AppItemSelection
+import com.anod.appwatcher.watchlist.SelectedIcon
+import com.anod.appwatcher.watchlist.selectedIconScale
 import finsky.api.Document
 import finsky.protos.AppDetails
 import finsky.protos.DocDetails
 import finsky.protos.DocV2
 import org.koin.java.KoinJavaComponent
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MarketAppItem(
     app: App,
     onClick: () -> Unit,
     isWatched: Boolean,
     isInstalled: Boolean,
-    appIconLoader: AppIconLoader = KoinJavaComponent.getKoin().get()
+    appIconLoader: AppIconLoader = KoinJavaComponent.getKoin().get(),
+    showReleaseInfo: Boolean = true,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    selection: AppItemSelection = AppItemSelection.None
 ) {
     Box {
+        val rowEnabled = enabled && selection != AppItemSelection.Disabled
         Row(
             modifier = Modifier
-                .clickable(enabled = true, onClick = onClick)
+                .fillMaxWidth()
+                .combinedClickable(
+                    enabled = rowEnabled,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                    onLongClickLabel = if (onLongClick != null) stringResource(R.string.import_mode) else null
+                )
+                .then(
+                    if (selection == AppItemSelection.None) {
+                        Modifier
+                    } else {
+                        Modifier.semantics { selected = selection == AppItemSelection.Selected }
+                    }
+                )
                 .background(color = if (isWatched) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f) else MaterialTheme.colorScheme.surface)
                 .padding(top = 8.dp, bottom = 8.dp, start = 16.dp, end = 16.dp)
                 .heightIn(min = 68.dp)
@@ -62,22 +87,26 @@ fun MarketAppItem(
             val imageRequest = remember(app.iconUrl) {
                 appIconLoader.request(app.iconUrl)
             }
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = app.title,
-                imageLoader = appIconLoader.coilLoader,
-                modifier = Modifier
-                    .size(40.dp)
-                    .padding(top = 8.dp),
-                placeholder = painterResource(id = R.drawable.ic_app_icon_placeholder)
-            )
+            Box {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = app.title,
+                    imageLoader = appIconLoader.coilLoader,
+                    modifier = Modifier
+                        .selectedIconScale(selection)
+                        .size(40.dp)
+                        .padding(top = 8.dp),
+                    placeholder = painterResource(id = R.drawable.ic_app_icon_placeholder)
+                )
+                SelectedIcon(itemSelection = selection, modifier = Modifier.align(Alignment.BottomEnd))
+            }
 
             Column(
-                modifier = Modifier.padding(start = 16.dp)
+                modifier = Modifier.weight(1f).padding(start = 16.dp)
             ) {
                 Text(text = app.title, style = MaterialTheme.typography.bodyLarge)
                 val subtitle = when (app.source) {
-                    AppSource.GitHub -> LocalContext.current.gitHubVersion(app.versionName)
+                    AppSource.GitHub -> if (showReleaseInfo) LocalContext.current.gitHubVersion(app.versionName) else app.creator
                     AppSource.PlayStore -> app.creator
                 }
                 if (subtitle.isNotEmpty()) {
