@@ -18,7 +18,7 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.AppTag
 import com.anod.appwatcher.database.entities.PackageRowPair
 import com.anod.appwatcher.database.entities.Tag
-import com.anod.appwatcher.github.GITHUB_PREFIX
+import com.anod.appwatcher.releases.RELEASE_FEED_GLOB
 import com.anod.appwatcher.preferences.Preferences
 import info.anodsplace.ktx.chunked
 import info.anodsplace.ktx.dayStartAgoMillis
@@ -74,13 +74,13 @@ interface AppListTable {
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} == :appId")
     suspend fun loadApp(appId: String): App?
 
-    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED}")
-    suspend fun gitHubApps(): List<App>
+    @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$RELEASE_FEED_GLOB' AND ${Columns.STATUS} != ${App.STATUS_DELETED}")
+    suspend fun releaseFeedApps(): List<App>
 
-    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
-    suspend fun hasGitHubApps(): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$RELEASE_FEED_GLOB' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
+    suspend fun hasReleaseFeedApps(): Boolean
 
-    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} NOT GLOB '$GITHUB_PREFIX*' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
+    @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} NOT GLOB '$RELEASE_FEED_GLOB' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
     suspend fun hasPlayStoreApps(): Boolean
 
     @Update
@@ -126,7 +126,7 @@ interface AppListTable {
             "${TableColumns.APP_ID} == ${ChangelogTable.TableColumns.APP_ID} " +
             "AND ${TableColumns.VERSION_NUMBER} == ${ChangelogTable.TableColumns.VERSION_CODE} " +
             "WHERE " +
-            "${Columns.STATUS} != ${App.STATUS_DELETED} AND ${TableColumns.APP_ID} NOT GLOB '$GITHUB_PREFIX*' " +
+            "${Columns.STATUS} != ${App.STATUS_DELETED} AND ${TableColumns.APP_ID} NOT GLOB '$RELEASE_FEED_GLOB' " +
             "ORDER BY " +
             "CASE WHEN :sortId = 0 THEN ${Columns.TITLE} COLLATE NOCASE END ASC, " +
             "CASE WHEN :sortId = 1 THEN ${Columns.TITLE} COLLATE NOCASE END DESC, " +

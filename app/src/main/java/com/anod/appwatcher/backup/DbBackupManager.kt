@@ -101,8 +101,8 @@ class DbBackupManager(private val context: info.anodsplace.context.ApplicationCo
             db.appTags().delete()
 
             result.apps.forEach { app ->
-                if (app.source == AppSource.GitHub) {
-                    db.changelog().reconcileGitHubHistory(app.appId, app.versionNumber, app.versionName)
+                if (app.source == AppSource.ReleaseFeed) {
+                    db.changelog().reconcileReleaseHistory(app.appId, app.versionNumber, app.versionName)
                 }
                 db.apps().insert(
                     app.appId, app.packageName, app.versionNumber, app.versionName, app.title,

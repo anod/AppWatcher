@@ -21,8 +21,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.database.AppsDatabase
-import com.anod.appwatcher.github.GitHubRelease
-import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.releases.FeedRelease
+import com.anod.appwatcher.releases.ReleaseWatchList
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -63,8 +63,8 @@ class SearchSurfacesUiTest {
     fun addSupportsSourceButtonsAndRepositoryPaste(): Unit = with(support) {
         openDrawerItem(text(R.string.navdrawer_item_add), fromEnd = false)
         waitForText(text(R.string.add_play_store))
-        compose.onNodeWithText(text(R.string.add_github)).performClick()
-        waitForText(text(R.string.github_import))
+        compose.onNodeWithText(text(R.string.add_release)).performClick()
+        waitForText(text(R.string.release_import))
         compose.onNodeWithText(text(android.R.string.cancel)).performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
 
@@ -72,16 +72,16 @@ class SearchSurfacesUiTest {
         compose.onNodeWithText(text(R.string.add_play_store)).performClick()
         field.assertIsFocused()
         val koin = getKoin()
-        val original = koin.get<GitHubWatchList>()
-        val fake = GitHubWatchList(koin.get<AppsDatabase>()) { repo ->
-            listOf(GitHubRelease("v1.2", Instant.EPOCH, "Notes for ${repo.name}"))
+        val original = koin.get<ReleaseWatchList>()
+        val fake = ReleaseWatchList(koin.get<AppsDatabase>()) { repo ->
+            listOf(FeedRelease("v1.2", Instant.EPOCH, "Notes for ${repo.name}"))
         }
         koin.declare(fake)
         try {
             field.performTextReplacement("https://github.com/Owner/Project/releases.atom")
             compose.onNodeWithText(text(R.string.add_play_store)).assertIsNotEnabled()
             field.performImeAction()
-            waitForText(compose.activity.getString(R.string.github_version, "v1.2"))
+            waitForText(compose.activity.getString(R.string.release_version, "GitHub", "v1.2"))
             compose.onNode(isDialog()).assertDoesNotExist()
             compose.onNode(hasText("Owner/Project") and !hasSetTextAction()).performClick()
             waitForText("Notes for Owner/Project")
@@ -90,10 +90,10 @@ class SearchSurfacesUiTest {
 
             field.performTextReplacement("""{"apps":[{"url":"https://github.com/Other/Repo"},{"url":"https://github.com/Two/Apps"}]}""")
             compose.onNodeWithContentDescription(text(R.string.add_submit)).performClick()
-            waitForText(text(R.string.github_review))
-            assertTextExists(compose.activity.getString(R.string.github_import_count, 2))
+            waitForText(text(R.string.release_review))
+            assertTextExists(compose.activity.getString(R.string.release_import_count, 2))
             compose.onNodeWithText("Other/Repo").performClick()
-            assertTextExists(compose.activity.getString(R.string.github_import_count, 1))
+            assertTextExists(compose.activity.getString(R.string.release_import_count, 1))
         } finally {
             koin.declare(original)
         }

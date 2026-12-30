@@ -18,8 +18,8 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
-import com.anod.appwatcher.github.GitHubRepository
-import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.releases.ReleaseRepository
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
@@ -149,11 +149,11 @@ class MainViewModelSettingsTest {
     private fun toasts() = actions.filterIsInstance<MainViewAction.ShowToast>()
 
     @Test
-    fun signedOutMixedWatchlistSchedulesGitHubChecksWithoutRequestingAnAccount() {
+    fun signedOutMixedWatchlistSchedulesReleaseFeedChecksWithoutRequestingAnAccount() {
         preferences.account = null
         preferences.updatesFrequency = 3600
         runBlocking {
-            GitHubWatchList(database) { emptyList() }.add(requireNotNull(GitHubRepository.parse("Owner/Project")))
+            ReleaseWatchList(database) { emptyList() }.add(requireNotNull(ReleaseRepository.parse("Owner/Project")))
             database.insertWatchedApp("example.app")
         }
 

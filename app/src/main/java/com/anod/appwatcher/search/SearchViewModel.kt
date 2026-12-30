@@ -32,9 +32,9 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.database.observePackages
-import com.anod.appwatcher.github.GitHubWatchList
-import com.anod.appwatcher.github.isRepositoryInput
-import com.anod.appwatcher.github.parseRepositories
+import com.anod.appwatcher.releases.ReleaseWatchList
+import com.anod.appwatcher.releases.isRepositoryInput
+import com.anod.appwatcher.releases.parseRepositories
 import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.SyncScheduler
@@ -69,9 +69,9 @@ import org.koin.core.component.inject
 sealed interface SearchStatus {
     data object Loading : SearchStatus
     data class DetailsAvailable(val listItem: ListItem) : SearchStatus
-    data class GitHubResult(val app: App, val isWatched: Boolean) : SearchStatus
-    data class GitHubError(val query: String) : SearchStatus
-    data class GitHubDialog(val state: GitHubDialogState) : SearchStatus
+    data class RepositoryResult(val app: App, val isWatched: Boolean) : SearchStatus
+    data class RepositoryError(val query: String) : SearchStatus
+    data class RepositoryDialog(val state: RepositoryDialogState) : SearchStatus
     data object Add : SearchStatus
     data class NoNetwork(val query: String) : SearchStatus
     data class Error(val query: String) : SearchStatus
@@ -81,14 +81,14 @@ sealed interface SearchStatus {
 internal data object SearchNotificationPermission : ShowDialogData
 
 sealed interface SearchViewEvent {
-    data object OpenGitHub : SearchViewEvent
-    data object DismissGitHub : SearchViewEvent
+    data object OpenRepositories : SearchViewEvent
+    data object DismissRepositories : SearchViewEvent
     data object OnResume : SearchViewEvent
     data object OnBackPressed : SearchViewEvent
     class SearchQueryChange(val query: String) : SearchViewEvent
     class OnSearchEnter(val query: String) : SearchViewEvent
     class SearchPlayStore(val query: String) : SearchViewEvent
-    class SearchGitHub(val query: String) : SearchViewEvent
+    class SearchRepositories(val query: String) : SearchViewEvent
     class SetAccount(val result: AccountSelectionResult) : SearchViewEvent
     class NotificationPermissionResult(val enabled: Boolean) : SearchViewEvent
     class SelectApp(val app: App) : SearchViewEvent
@@ -102,15 +102,15 @@ data class SearchViewState(
 ) {
     val acceptsPlayAccount: Boolean
         get() = when (input) {
-            is SearchInput.Edit, is SearchInput.PlayStore -> searchStatus !is SearchStatus.GitHubDialog
-            is SearchInput.GitHub, is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> false
+            is SearchInput.Edit, is SearchInput.PlayStore -> searchStatus !is SearchStatus.RepositoryDialog
+            is SearchInput.Repositories, is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> false
         }
 
     val searchQuery: String
         get() = when (input) {
             is SearchInput.Edit -> input.text
             is SearchInput.PlayStore -> input.query
-            is SearchInput.GitHub -> input.text
+            is SearchInput.Repositories -> input.text
             is SearchInput.ObtainiumExport, SearchInput.UnreadableExport -> ""
         }
 }
@@ -124,7 +124,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
 
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
-    private val gitHubWatchList: GitHubWatchList by inject()
+    private val releaseWatchList: ReleaseWatchList by inject()
     private val authToken: AuthTokenBlocking by inject()
     private val uploadDateParserCache: UploadDateParserCache by inject()
     private val packageManager: PackageManager by inject()
@@ -151,16 +151,16 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
 
     override fun handleEvent(event: SearchViewEvent) {
         when (event) {
-            SearchViewEvent.OpenGitHub -> {
+            SearchViewEvent.OpenRepositories -> {
                 val text = viewState.searchQuery.trim()
                 if (isRepositoryInput(text)) {
-                    onSearchRequest(SearchInput.GitHub(text))
+                    onSearchRequest(SearchInput.Repositories(text))
                 } else {
-                    beginSearch(viewState.input, SearchStatus.GitHubDialog(GitHubDialogState.Entry("", "")))
+                    beginSearch(viewState.input, SearchStatus.RepositoryDialog(RepositoryDialogState.Entry("", "")))
                 }
             }
-            is SearchViewEvent.SearchGitHub -> onSearchRequest(SearchInput.GitHub(event.query))
-            SearchViewEvent.DismissGitHub -> onSearchRequest(SearchInput.Edit(viewState.searchQuery))
+            is SearchViewEvent.SearchRepositories -> onSearchRequest(SearchInput.Repositories(event.query))
+            SearchViewEvent.DismissRepositories -> onSearchRequest(SearchInput.Edit(viewState.searchQuery))
             SearchViewEvent.OnResume -> if (viewState.acceptsPlayAccount) resumeAccountInitialization()
             is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
             is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
@@ -221,36 +221,36 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         when (input) {
             is SearchInput.Edit -> Unit
             is SearchInput.PlayStore -> searchPlayStore(input)
-            is SearchInput.GitHub -> searchGitHub(input.text)
-            is SearchInput.ObtainiumExport -> showGitHubDialog(GitHubDialogState.Reading(input.uri))
-            SearchInput.UnreadableExport -> showGitHubDialog(GitHubDialogState.Entry("", context.getString(R.string.failed_to_read_file)))
+            is SearchInput.Repositories -> searchRepositories(input.text)
+            is SearchInput.ObtainiumExport -> showRepositoryDialog(RepositoryDialogState.Reading(input.uri))
+            SearchInput.UnreadableExport -> showRepositoryDialog(RepositoryDialogState.Entry("", context.getString(R.string.failed_to_read_file)))
         }
     }
 
-    private fun showGitHubDialog(state: GitHubDialogState) {
-        viewState = viewState.copy(searchStatus = SearchStatus.GitHubDialog(state))
+    private fun showRepositoryDialog(state: RepositoryDialogState) {
+        viewState = viewState.copy(searchStatus = SearchStatus.RepositoryDialog(state))
     }
 
-    private fun searchGitHub(input: String) {
-        viewState = viewState.copy(input = SearchInput.GitHub(""), searchStatus = SearchStatus.Loading)
+    private fun searchRepositories(input: String) {
+        viewState = viewState.copy(input = SearchInput.Repositories(""), searchStatus = SearchStatus.Loading)
         searchJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { parseRepositories(input) }
             if (result.repositories.size != 1 || result.skipped > 0) {
-                showGitHubDialog(result.importPreview(context, database))
+                showRepositoryDialog(result.importPreview(context, database))
                 return@launch
             }
             val repository = result.repositories.single()
-            viewState = viewState.copy(input = SearchInput.GitHub(repository.name))
+            viewState = viewState.copy(input = SearchInput.Repositories(repository.reference))
             val preview = try {
-                gitHubWatchList.search(repository)
+                releaseWatchList.search(repository)
             } catch (_: IOException) {
                 currentCoroutineContext().ensureActive()
-                viewState = viewState.copy(searchStatus = SearchStatus.GitHubError(repository.name))
+                viewState = viewState.copy(searchStatus = SearchStatus.RepositoryError(repository.reference))
                 return@launch
             }
             database.apps().observeApp(repository.id).distinctUntilChanged().collect { saved ->
                 val watched = saved != null && saved.status != App.STATUS_DELETED
-                viewState = viewState.copy(searchStatus = SearchStatus.GitHubResult(preview, watched))
+                viewState = viewState.copy(searchStatus = SearchStatus.RepositoryResult(preview, watched))
             }
         }
     }

@@ -151,7 +151,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
         if (viewState.account == null) {
             viewModelScope.launch {
-                if (database.apps().hasGitHubApps()) {
+                if (database.apps().hasReleaseFeedApps()) {
                     if (prefs.useAutoSync) scheduleRefresh()
                 }
             }
@@ -309,7 +309,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
         }
     }
 
-    // Lost Play access blocks only a Play-only refresh; GitHub releases refresh without Play while the sync
+    // Lost Play access blocks only a Play-only refresh; Release feeds refresh without Play while the sync
     // skips the Play check on its own.
     private fun refresh() {
         if (!prefs.isAccountSignInRequired) {
@@ -317,7 +317,7 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
             return
         }
         viewModelScope.launch {
-            if (database.apps().hasGitHubApps()) {
+            if (database.apps().hasReleaseFeedApps()) {
                 emitAction(MainViewAction.Refresh)
             } else {
                 requestAccountSelection()

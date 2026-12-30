@@ -11,6 +11,8 @@ import com.anod.appwatcher.compose.Amber800
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.source
+import com.anod.appwatcher.releases.ReleaseRepository
+import com.anod.appwatcher.releases.ReleaseHost
 import info.anodsplace.framework.content.InstalledApps
 
 private fun formatVersionText(
@@ -27,8 +29,10 @@ private fun formatVersionText(
 
 data class AppItemState(val color: Color, val text: String, val installed: Boolean, val showRecent: Boolean)
 
-internal fun Context.gitHubVersion(tag: String): String =
-    if (tag.isBlank()) getString(R.string.github_no_releases) else getString(R.string.github_version, tag)
+internal fun Context.releaseVersion(appId: String, tag: String): String {
+    val host = (ReleaseRepository.fromId(appId)?.host ?: ReleaseHost.GitHub).label
+    return if (tag.isBlank()) getString(R.string.release_none, host) else getString(R.string.release_version, host, tag)
+}
 
 @Composable
 fun rememberAppItemState(
@@ -59,9 +63,9 @@ internal fun calcAppItemState(
     var color = textColor
     var installed = false
     val text = when {
-        app.source == AppSource.GitHub -> {
+        app.source == AppSource.ReleaseFeed -> {
             if (app.status == App.STATUS_UPDATED || recentFlag) color = primaryColor
-            context.gitHubVersion(app.versionName)
+            context.releaseVersion(app.appId, app.versionName)
         }
 
         packageInfo.isInstalled && !isPackageEnabled -> {

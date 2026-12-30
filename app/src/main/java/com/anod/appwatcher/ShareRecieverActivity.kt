@@ -15,7 +15,7 @@ class ShareRecieverActivity : Activity() {
         val searchIntent = Intent(this, AppWatcherActivity::class.java)
         val title = intent.getStringExtra(Intent.EXTRA_TITLE).orEmpty()
         when (val input = SearchInput.shared(text, title)) {
-            is SearchInput.GitHub -> searchIntent.putExtra(AppWatcherActivity.EXTRA_GITHUB_REPOSITORIES, input.text)
+            is SearchInput.Repositories -> searchIntent.putExtra(AppWatcherActivity.EXTRA_REPOSITORIES, input.text)
             is SearchInput.PlayStore -> {
                 searchIntent.putExtra(AppWatcherActivity.EXTRA_SEARCH_KEYWORD, input.query)
                 searchIntent.putExtra(AppWatcherActivity.EXTRA_SEARCH_EXACT, true)
