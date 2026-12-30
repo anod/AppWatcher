@@ -199,7 +199,7 @@ class WatchListPagingSource(
                     .mapIndexed { index, row ->
                         val packageState = when (AppSource.fromId(row.packageName)) {
                             AppSource.PlayStore -> installedPackageStates.stateFor(row.packageName)
-                            AppSource.GitHub -> PackageState.NotInstalled
+                            AppSource.ReleaseFeed -> PackageState.NotInstalled
                         }
                         AppListSnapshotRow(
                             databaseRow = row,

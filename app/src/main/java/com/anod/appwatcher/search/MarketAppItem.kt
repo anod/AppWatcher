@@ -34,7 +34,7 @@ import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.toApp
-import com.anod.appwatcher.details.gitHubVersion
+import com.anod.appwatcher.details.releaseVersion
 import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.Document
@@ -77,7 +77,7 @@ fun MarketAppItem(
             ) {
                 Text(text = app.title, style = MaterialTheme.typography.bodyLarge)
                 val subtitle = when (app.source) {
-                    AppSource.GitHub -> LocalContext.current.gitHubVersion(app.appId, app.versionName)
+                    AppSource.ReleaseFeed -> LocalContext.current.releaseVersion(app.appId, app.versionName)
                     AppSource.PlayStore -> app.creator
                 }
                 if (subtitle.isNotEmpty()) {
@@ -93,7 +93,7 @@ fun MarketAppItem(
                     Text(
                         text = app.uploadDate, maxLines = 1, modifier = Modifier.weight(1f), overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall
                     )
-                    if (app.source == AppSource.GitHub) {
+                    if (app.source == AppSource.ReleaseFeed) {
                         if (isWatched) {
                             Text(stringResource(R.string.watching), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                         }

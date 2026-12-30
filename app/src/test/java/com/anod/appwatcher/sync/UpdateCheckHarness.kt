@@ -15,8 +15,8 @@ import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
-import com.anod.appwatcher.github.GitHubFeed
-import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.releases.ReleaseFeed
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.utils.PackageStateCache
@@ -36,14 +36,14 @@ import org.koin.dsl.module
  * An [UpdateCheck] for a signed-in account that is not restricted to Wi-Fi, backed by an in-memory
  * database, a fake Play Store and a recording notification manager.
  */
-internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHubFeed { error("Unexpected GitHub request") }) {
+internal class UpdateCheckHarness(val context: Context, feed: ReleaseFeed = ReleaseFeed { error("Unexpected release feed request") }) {
     val dfeApi = FakeDfeApi()
     val notifications = TestNotificationManager()
     val database: AppsDatabase = Room.inMemoryDatabaseBuilder(context, AppsDatabase::class.java)
         .allowMainThreadQueries()
         .build()
     private val appScope = CoroutineScope(Dispatchers.Unconfined)
-    val gitHub = GitHubWatchList(database, feed)
+    val releaseWatchList = ReleaseWatchList(database, feed)
     val coordinator = PlaySessionCoordinator()
     private val koin = koinApplication {
         modules(module { single<DfeApi> { dfeApi } })
@@ -94,7 +94,7 @@ internal class UpdateCheckHarness(val context: Context, feed: GitHubFeed = GitHu
             coordinator,
             deviceRegistrationNotification,
             DriveSyncProblems(ApplicationContext(context), notifications, preferences),
-            gitHub,
+            releaseWatchList,
             koin.koin,
             syncTimeout
         )

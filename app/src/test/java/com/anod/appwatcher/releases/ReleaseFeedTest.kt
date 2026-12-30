@@ -1,4 +1,4 @@
-package com.anod.appwatcher.github
+package com.anod.appwatcher.releases
 
 import android.app.Application
 import android.app.Notification
@@ -13,7 +13,7 @@ import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.cleanChangeHtml
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.webUrl
-import com.anod.appwatcher.search.GitHubDialogState
+import com.anod.appwatcher.search.RepositoryDialogState
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.importPreview
 import com.anod.appwatcher.sync.SyncFailureException
@@ -50,9 +50,9 @@ import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
-class GitHubReleaseTest {
-    private val repo = requireNotNull(GitHubRepository.parse("Owner/Project"))
-    private val stable = GitHubRelease("v1", Instant.parse("2026-06-01T10:00:00Z"), "First")
+class ReleaseFeedTest {
+    private val repo = requireNotNull(ReleaseRepository.parse("Owner/Project"))
+    private val stable = FeedRelease("v1", Instant.parse("2026-06-01T10:00:00Z"), "First")
     private var releases = listOf(stable)
     private var pausedId = "github:slow/feed"
     private val errors = mutableMapOf<String, IOException>()
@@ -86,7 +86,7 @@ class GitHubReleaseTest {
             throw IOException("Test interceptor released")
         }.build()
         Cache(harness.context.cacheDir.resolve("test-feeds"), 1024L).use { cache ->
-            val request = async { AtomGitHubFeed(client, cache).load(repo) }
+            val request = async { AtomReleaseFeed(client, cache).load(repo) }
             try {
                 val call = withTimeout(5_000) { started.await() }
                 request.cancelAndJoin()
@@ -99,7 +99,7 @@ class GitHubReleaseTest {
 
     @Test
     fun refreshingFeedsDoesNotReserveThePlaySession() = runBlocking {
-        GitHubWatchList(db) { releases }.add(requireNotNull(GitHubRepository.parse("Slow/Feed")))
+        ReleaseWatchList(db) { releases }.add(requireNotNull(ReleaseRepository.parse("Slow/Feed")))
         val refresh = async { harness.updateCheck.perform(manual) }
         try {
             withTimeout(5_000) { refreshStarted.await() }
@@ -112,7 +112,7 @@ class GitHubReleaseTest {
 
     @Test
     fun deadlineCoversStalledFeedsAndStopsProgressOnce() = runBlocking {
-        GitHubWatchList(db) { releases }.add(requireNotNull(GitHubRepository.parse("Slow/Feed")))
+        ReleaseWatchList(db) { releases }.add(requireNotNull(ReleaseRepository.parse("Slow/Feed")))
         val check = harness.createUpdateCheck(500.milliseconds)
         val broadcasts = shadowOf(ApplicationProvider.getApplicationContext<Application>()).broadcastIntents
         val before = broadcasts.size
@@ -128,9 +128,9 @@ class GitHubReleaseTest {
 
     @Test
     fun cancellingAStalledFeedAfterPlayFailureKeepsAValidFailureDuration() = runBlocking {
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         pausedId = repo.id
-        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        val play = db.apps().releaseFeedApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
         AppListTable.Queries.insert(play, db)
         harness.dfeApi.bulkDetailsFailure = IllegalStateException("Play failed")
 
@@ -153,9 +153,9 @@ class GitHubReleaseTest {
 
     @Test
     fun cancellationDuringALaterFeedBatchAnnouncesOnlyCommittedUpdates() = runBlocking {
-        val baseline = GitHubWatchList(db) { releases }
-        repeat(5) { baseline.add(requireNotNull(GitHubRepository.parse("owner/repo$it"))) }
-        pausedId = db.apps().gitHubApps().last().appId
+        val baseline = ReleaseWatchList(db) { releases }
+        repeat(5) { baseline.add(requireNotNull(ReleaseRepository.parse("owner/repo$it"))) }
+        pausedId = db.apps().releaseFeedApps().last().appId
         harness.preferences.isLastUpdatesViewed = true
         releases = listOf(stable.copy(tag = "v2", notes = "New"), stable)
         val refresh = async { harness.updateCheck.perform(Data.EMPTY) }
@@ -167,7 +167,7 @@ class GitHubReleaseTest {
         assertTrue(refresh.isCancelled)
         assertFalse(harness.preferences.isLastUpdatesViewed)
         assertEquals("v1", db.apps().loadApp(pausedId)?.versionName)
-        assertEquals(4, db.apps().gitHubApps().count { it.status == App.STATUS_UPDATED })
+        assertEquals(4, db.apps().releaseFeedApps().count { it.status == App.STATUS_UPDATED })
         val result = db.schedules().load().first().single()
         assertEquals(Schedule.STATUS_INTERRUPTED, result.result)
         assertEquals(4, result.checked)
@@ -176,11 +176,11 @@ class GitHubReleaseTest {
     }
 
     @Test
-    fun obtainiumExportsAndShareLinksOnlySelectGitHubRepositories() {
+    fun obtainiumExportsAndShareLinksOnlySelectReleaseRepositories() {
         val app = """{"id":"org.example","url":"https://github.com/Owner/Project","additionalSettings":"{}"}"""
         val array = """[$app,{"url":"https://f-droid.org/packages/example"}]"""
         val link = "obtainium://app/${Uri.encode(app)}"
-        val expected = SearchInput.GitHub(repo.name)
+        val expected = SearchInput.Repositories(repo.name)
         assertEquals(expected, SearchInput.shared("obtainium://apps/${Uri.encode(array)}", ""))
         assertEquals(expected, SearchInput.shared("obtainium://add?url=${Uri.encode("https://github.com/Owner/Project")}", ""))
         val redirect = "https://apps.obtainium.imranr.dev/redirect?r="
@@ -200,23 +200,23 @@ class GitHubReleaseTest {
 
     @Test
     fun obtainiumPreviewSelectsOnlyNewOrRemovedRepositories() = runBlocking {
-        assertTrue(harness.gitHub.add(repo))
+        assertTrue(harness.releaseWatchList.add(repo))
         val input = parseRepositories("""{"schemaVersion":2,"apps":[{"url":"https://github.com/owner/project"},{"url":"https://github.com/New/Repo"}]}""")
         val context = ApplicationProvider.getApplicationContext<Application>()
-        val preview = input.importPreview(context, db) as GitHubDialogState.Review
+        val preview = input.importPreview(context, db) as RepositoryDialogState.Review
         assertEquals(setOf(repo.id), preview.watched)
         assertEquals(setOf("github:new/repo"), preview.selected)
         assertTrue(preview.message.isEmpty())
         db.apps().updateStatus(requireNotNull(db.apps().loadApp(repo.id)).rowId, App.STATUS_DELETED)
-        val removed = input.importPreview(context, db) as GitHubDialogState.Review
+        val removed = input.importPreview(context, db) as RepositoryDialogState.Review
         assertEquals(setOf(repo.id, "github:new/repo"), removed.selected)
     }
 
     @Test
-    fun malformedGitHubIdentityNeverFallsBackToPlayStore() = runBlocking {
-        val preview = harness.gitHub.search(repo)
+    fun malformedReleaseFeedIdentityNeverFallsBackToPlayStore() = runBlocking {
+        val preview = harness.releaseWatchList.search(repo)
         val invalid = preview.copy(appId = "github:missing-repository")
-        assertEquals(AppSource.GitHub, invalid.source)
+        assertEquals(AppSource.ReleaseFeed, invalid.source)
         assertEquals(null, invalid.webUrl)
         val play = preview.copy(appId = "example.app", packageName = "example.app")
         assertEquals("https://play.google.com/store/apps/details?id=example.app", play.webUrl)
@@ -247,16 +247,16 @@ class GitHubReleaseTest {
         val project = "https://gitlab.com/droiddeck/DroidDeck"
         val links = listOf("$project/-/releases/0.9.1", "$project/-/releases.atom", "$project/-/tags", "$project.git", "$project/")
         for (link in links) {
-            val gitLab = requireNotNull(GitHubRepository.parse(link)) { link }
+            val gitLab = requireNotNull(ReleaseRepository.parse(link)) { link }
             assertEquals("gitlab:droiddeck/DroidDeck", gitLab.id)
             assertEquals("$project/-/releases.atom", gitLab.feedUrl)
             assertEquals("$project/-/releases/v1%2Fbeta", gitLab.releaseUrl("v1/beta"))
-            assertEquals(SearchInput.GitHub(project), SearchInput.shared(link, ""))
+            assertEquals(SearchInput.Repositories(project), SearchInput.shared(link, ""))
         }
-        assertEquals("group/sub/project", GitHubRepository.parse("https://gitlab.com/group/sub/project/-/releases")?.name)
-        assertEquals(project, GitHubRepository.fromId("gitlab:droiddeck/DroidDeck")?.reference)
-        assertEquals(null, GitHubRepository.parse("https://gitlab.com/single"))
-        assertEquals(null, GitHubRepository.parse("https://gitlab.com/group/-/releases"))
+        assertEquals("group/sub/project", ReleaseRepository.parse("https://gitlab.com/group/sub/project/-/releases")?.name)
+        assertEquals(project, ReleaseRepository.fromId("gitlab:droiddeck/DroidDeck")?.reference)
+        assertEquals(null, ReleaseRepository.parse("https://gitlab.com/single"))
+        assertEquals(null, ReleaseRepository.parse("https://gitlab.com/group/-/releases"))
         val xml = """
             <feed xmlns="http://www.w3.org/2005/Atom">
               <entry><id>$project/-/releases/v1%2Fbeta</id><updated>2026-12-29T00:20:08Z</updated>
@@ -273,7 +273,7 @@ class GitHubReleaseTest {
     @Test
     fun searchPreviewsTheFeedWithoutWatchingAndReusesItForTheFirstBaseline() = runBlocking {
         var loads = 0
-        val watchList = GitHubWatchList(db) {
+        val watchList = ReleaseWatchList(db) {
             loads++
             listOf(stable.copy(tag = "v2-beta"), stable)
         }
@@ -292,11 +292,11 @@ class GitHubReleaseTest {
     @Test
     fun firstFetchIsBaselineAndSubsequentReleasesAppearOnceWithoutPlayAccount() = runBlocking {
         harness.preferences.account = null
-        assertTrue(harness.gitHub.add(repo))
-        assertFalse(harness.gitHub.add(requireNotNull(GitHubRepository.parse(repo.feedUrl.lowercase()))))
+        assertTrue(harness.releaseWatchList.add(repo))
+        assertFalse(harness.releaseWatchList.add(requireNotNull(ReleaseRepository.parse(repo.feedUrl.lowercase()))))
         assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
         assertTrue(harness.notifications.posted.isEmpty())
-        assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
+        assertEquals(App.STATUS_NORMAL, db.apps().releaseFeedApps().single().status)
         releases = listOf(stable.copy(tag = "v3-beta", notes = "Preview"), stable.copy(tag = "v2"), stable)
         harness.preferences.lastUpdateTime = -1
         assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
@@ -311,20 +311,20 @@ class GitHubReleaseTest {
         harness.preferences.lastUpdateTime = -1
         assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
         assertEquals(1, harness.notifications.posted.size)
-        assertEquals(App.STATUS_UPDATED, db.apps().gitHubApps().single().status)
+        assertEquals(App.STATUS_UPDATED, db.apps().releaseFeedApps().single().status)
         harness.preferences.isLastUpdatesViewed = true
         assertEquals(0, harness.updateCheck.perform(manual))
         assertFalse(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false))
-        assertEquals(App.STATUS_NORMAL, db.apps().gitHubApps().single().status)
+        assertEquals(App.STATUS_NORMAL, db.apps().releaseFeedApps().single().status)
         assertEquals(0, harness.tokenRequests)
         assertEquals(0, harness.dfeApi.uploadCalls)
         assertEquals(0, harness.dfeApi.bulkDetailsCalls)
     }
 
     @Test
-    fun scheduledSyncWithPausedPlayAccountStillChecksGitHubReleases() = runBlocking {
-        assertTrue(harness.gitHub.add(repo))
-        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+    fun scheduledSyncWithPausedPlayAccountStillChecksReleaseFeeds() = runBlocking {
+        assertTrue(harness.releaseWatchList.add(repo))
+        val play = db.apps().releaseFeedApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
         AppListTable.Queries.insert(play, db)
         assertTrue(harness.preferences.saveAccountSignInRequired(harness.preferences.account!!.toAndroidAccount(), true))
         // Requesting a token would end the Play check as STATUS_FAILED_NO_TOKEN instead.
@@ -334,7 +334,7 @@ class GitHubReleaseTest {
 
         val schedule = db.schedules().load().first().single()
         assertEquals(Schedule.STATUS_SKIPPED_SIGN_IN_REQUIRED, schedule.result)
-        assertEquals("GitHub releases are still checked", 1, schedule.checked)
+        assertEquals("Release feeds are still checked", 1, schedule.checked)
         assertEquals(0, harness.dfeApi.bulkDetailsCalls)
     }
 
@@ -342,7 +342,7 @@ class GitHubReleaseTest {
     fun restoredWatchRebuildsNotesAndDoesNotAnnounceAnEditedOrRemovedTag() = runBlocking {
         val newer = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
         releases = listOf(newer, stable)
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         db.changelog().deleteForApp(repo.id)
         assertEquals(0, harness.updateCheck.perform(manual))
         assertEquals(listOf("v2", "v1"), db.changelog().ofApp(repo.id).map { it.versionName })
@@ -358,7 +358,7 @@ class GitHubReleaseTest {
     fun firstRefreshAfterRestoreRebuildsAnEditedOlderTagBehindTheSavedRelease() = runBlocking {
         val saved = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
         releases = listOf(saved, stable)
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         db.changelog().deleteForApp(repo.id)
 
         releases = listOf(stable.copy(updated = stable.updated.plusSeconds(20)), saved)
@@ -374,10 +374,10 @@ class GitHubReleaseTest {
     }
 
     @Test
-    fun longNotesAreBoundedOnlyInTheGitHubListPreview() = runBlocking {
+    fun longNotesAreBoundedOnlyInTheReleaseListPreview() = runBlocking {
         val notes = "<p>First line</p>" + "x".repeat(32_000) + "Last line"
         releases = listOf(stable.copy(notes = notes))
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         val item = AppListTable.Queries.loadAppList(0, "", db.apps()).first().single()
         val preview = item.cleanChangeHtml()
         assertTrue(preview.startsWith("First line"))
@@ -389,7 +389,7 @@ class GitHubReleaseTest {
     @Test
     fun restoredWatchAnnouncesNewerNumericTagsEvenWhenTheSavedTagAgedOut() = runBlocking {
         releases = listOf(stable.copy(tag = "v1.9.0"))
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         db.changelog().deleteForApp(repo.id)
         val newer = listOf(stable.copy(tag = "v1.10.1"), stable.copy(tag = "v1.10"))
         val older = stable.copy(tag = "v1.9", updated = stable.updated.plusSeconds(30))
@@ -408,7 +408,7 @@ class GitHubReleaseTest {
     @Test
     fun rolloverRecognizesANewerNumericTagBehindUnverifiedAndOlderTags() = runBlocking {
         releases = listOf(stable.copy(tag = "v2"))
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         val newer = stable.copy(tag = "v10", updated = stable.updated.plusSeconds(10))
         releases = listOf(stable.copy(tag = "nightly"), stable.copy(updated = stable.updated.plusSeconds(20)), newer)
 
@@ -423,7 +423,7 @@ class GitHubReleaseTest {
     @Test
     fun editedRolloverAnchorDoesNotHideANewReleaseBelowIt() = runBlocking {
         releases = listOf(stable.copy(tag = "spring"))
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         val summer = stable.copy(tag = "summer", updated = stable.updated.plusSeconds(10))
         releases = listOf(summer)
         assertEquals(0, harness.updateCheck.perform(manual))
@@ -447,7 +447,7 @@ class GitHubReleaseTest {
         val winter = stable.copy(tag = "winter", updated = stable.updated.minusSeconds(10))
         val autumn = stable.copy(tag = "autumn", updated = stable.updated.minusSeconds(20))
         releases = listOf(spring, winter)
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
 
         releases = listOf(winter, autumn)
         assertEquals(0, harness.updateCheck.perform(manual))
@@ -464,7 +464,7 @@ class GitHubReleaseTest {
     fun nonNumericFeedRolloverPreservesHistoryAndRecognizesTheNextReleaseOnce() = runBlocking {
         val original = stable.copy(tag = "spring")
         releases = listOf(original)
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         val watched = db.apps().loadApp(repo.id)
         val previous = db.changelog().ofApp(repo.id).single()
 
@@ -488,7 +488,7 @@ class GitHubReleaseTest {
     fun missingRestoredTagDoesNotDowngradeToAnEditedReleaseOrBlockFutureUpdates() = runBlocking {
         val v2 = stable.copy(tag = "v2", updated = stable.updated.plusSeconds(10))
         releases = listOf(v2, stable)
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         db.changelog().deleteForApp(repo.id)
         releases = listOf(stable.copy(updated = stable.updated.plusSeconds(20)))
         assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
@@ -503,23 +503,23 @@ class GitHubReleaseTest {
     @Test
     fun firstReleaseOfEmptyFeedIsAnnouncedAndUnwatchedRepositoriesAreSkipped() = runBlocking {
         releases = emptyList()
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         releases = listOf(stable)
         assertEquals(1, harness.updateCheck.perform(manual))
-        val row = db.apps().gitHubApps().single()
+        val row = db.apps().releaseFeedApps().single()
         db.apps().updateStatus(row.rowId, App.STATUS_DELETED)
-        assertFalse(db.apps().hasGitHubApps())
+        assertFalse(db.apps().hasReleaseFeedApps())
         releases = listOf(stable.copy(tag = "v2"), stable)
-        harness.gitHub.refresh(listOf(row), lastUpdatesViewed = true) { assertTrue(it.updates.isEmpty()) }
+        harness.releaseWatchList.refresh(listOf(row), lastUpdatesViewed = true) { assertTrue(it.updates.isEmpty()) }
         assertEquals(App.STATUS_DELETED, db.apps().loadApp(repo.id)?.status)
-        assertTrue(harness.gitHub.add(repo))
+        assertTrue(harness.releaseWatchList.add(repo))
         assertEquals(0, harness.updateCheck.perform(manual))
     }
 
     @Test
     fun scheduledReleaseStillNotifiesWhenPlayIsSignedOut() = runBlocking {
-        harness.gitHub.add(repo)
-        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        harness.releaseWatchList.add(repo)
+        val play = db.apps().releaseFeedApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
         AppListTable.Queries.insert(play, db)
         harness.preferences.account = null
         releases = listOf(stable.copy(tag = "v2", notes = "Second"), stable)
@@ -535,8 +535,8 @@ class GitHubReleaseTest {
 
     @Test
     fun mixedRefreshReportsExpiredPlayAuthorizationOnlyForManualChecks() = runBlocking {
-        harness.gitHub.add(repo)
-        val play = db.apps().gitHubApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        harness.releaseWatchList.add(repo)
+        val play = db.apps().releaseFeedApps().single().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
         AppListTable.Queries.insert(play, db)
         harness.requireInteraction = true
         assertEquals(-1, harness.updateCheck.perform(Data.EMPTY))
@@ -560,17 +560,17 @@ class GitHubReleaseTest {
     @Test
     fun replacementNotificationIncludesOnlyUnreadReleasesPassingTheOriginalFilters() = runBlocking {
         harness.preferences.isNotifyNoChanges = false
-        harness.gitHub.add(repo)
-        val suppressed = requireNotNull(GitHubRepository.parse("Owner/Suppressed"))
-        GitHubWatchList(db) { listOf(stable.copy(notes = "New")) }.add(suppressed)
+        harness.releaseWatchList.add(repo)
+        val suppressed = requireNotNull(ReleaseRepository.parse("Owner/Suppressed"))
+        ReleaseWatchList(db) { listOf(stable.copy(notes = "New")) }.add(suppressed)
         releases = listOf(stable.copy(tag = "v2", notes = "New"), stable)
         assertEquals(2, harness.updateCheck.perform(Data.EMPTY))
         assertEquals("New version of Owner/Project", harness.notifications.posted.single().second.extras.getString(Notification.EXTRA_TITLE))
         harness.preferences.lastUpdateTime = -1
         assertEquals(0, harness.updateCheck.perform(Data.EMPTY))
         assertEquals(1, harness.notifications.posted.size)
-        val other = requireNotNull(GitHubRepository.parse("Owner/Another"))
-        GitHubWatchList(db) { listOf(stable) }.add(other)
+        val other = requireNotNull(ReleaseRepository.parse("Owner/Another"))
+        ReleaseWatchList(db) { listOf(stable) }.add(other)
         harness.preferences.lastUpdateTime = -1
         assertEquals(1, harness.updateCheck.perform(Data.EMPTY))
         assertEquals("Owner/Project, Owner/Another", harness.notifications.posted.last().second.extras.getString(Notification.EXTRA_TEXT))
@@ -578,16 +578,16 @@ class GitHubReleaseTest {
 
     @Test
     fun feedFailuresReportOnlySanitizedDiagnosticsAndDoNotBlockOtherFeeds() = runBlocking {
-        harness.gitHub.add(repo)
+        harness.releaseWatchList.add(repo)
         val failures = listOf(
-            GitHubHttpException(429), GitHubHttpException(503), GitHubHttpException(404),
+            ReleaseFeedHttpException(429), ReleaseFeedHttpException(503), ReleaseFeedHttpException(404),
             SSLHandshakeException("private").apply { initCause(CertificateException("private")) },
             assertThrows(IOException::class.java) { parseReleases("<private/>".byteInputStream()) }
         )
-        val unavailable = failures + GitHubHttpException(429)
+        val unavailable = failures + ReleaseFeedHttpException(429)
         unavailable.forEachIndexed { index, failure ->
-            val broken = requireNotNull(GitHubRepository.parse("owner/broken$index"))
-            harness.gitHub.add(broken)
+            val broken = requireNotNull(ReleaseRepository.parse("owner/broken$index"))
+            harness.releaseWatchList.add(broken)
             errors[broken.id] = failure
         }
         releases = listOf(stable.copy(tag = "v2"), stable)
@@ -598,7 +598,7 @@ class GitHubReleaseTest {
         assertEquals(unavailable.size, db.schedules().load().first().single().unavailable)
         assertTrue(reported.all { it is SyncFailureException && it.cause == null })
         val messages = reported.map { requireNotNull(it.message) }
-        assertTrue(messages.all { "github-feed" in it && "private" !in it && "owner/" !in it })
+        assertTrue(messages.all { "release-feed" in it && "private" !in it && "owner/" !in it })
         assertEquals(2, messages.count { "failureKind=expected-transient" in it })
         assertEquals(3, messages.count { "failureKind=unexpected" in it })
         assertTrue(messages.any { "CertificateException" in it })
@@ -623,10 +623,10 @@ class GitHubReleaseTest {
 
     @Test
     fun mixedRefreshExcludesFeedsFromPlayAndDoesNotLoseOtherUpdatesOnFeedFailure() = runBlocking {
-        harness.gitHub.add(repo)
-        val other = requireNotNull(GitHubRepository.parse("owner/second"))
-        harness.gitHub.add(other)
-        val play = db.apps().gitHubApps().first().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
+        harness.releaseWatchList.add(repo)
+        val other = requireNotNull(ReleaseRepository.parse("owner/second"))
+        harness.releaseWatchList.add(other)
+        val play = db.apps().releaseFeedApps().first().copy(rowId = -1, appId = "example.app", packageName = "example.app", appType = "")
         AppListTable.Queries.insert(play, db)
         val sent = mutableListOf<String>()
         harness.dfeApi.bulkDetailsResponse = { ids, _ ->
@@ -636,7 +636,7 @@ class GitHubReleaseTest {
         errors[repo.id] = IOException("Unavailable")
         releases = listOf(stable.copy(tag = "v2"), stable)
         assertEquals(1, harness.updateCheck.perform(manual))
-        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false))
+        assertTrue(lastSyncStop.getBooleanExtra(UpdateCheck.EXTRA_FEED_FAILED, false))
         assertEquals(1, lastSyncStop.getIntExtra(UpdateCheck.EXTRA_UPDATES_COUNT, -1))
         assertEquals(listOf("example.app"), sent)
         assertEquals("v1", db.apps().loadApp(repo.id)?.versionName)

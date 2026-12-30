@@ -364,7 +364,7 @@ private fun DetailsScreenContent(
                     onClick = { onEvent(DetailsEvent.OpenSource) },
                     content = {
                         when (screenState.source) {
-                            AppSource.GitHub -> Icon(Icons.Default.OpenInNew, contentDescription = stringResource(R.string.github_open_release))
+                            AppSource.ReleaseFeed -> Icon(Icons.Default.OpenInNew, contentDescription = stringResource(R.string.release_open_release))
                             AppSource.PlayStore -> PlayStoreAppIcon()
                         }
                     },
@@ -453,7 +453,7 @@ fun VersionDetails(screenState: DetailsState) {
                 val appPrice = screenState.app.price
                 Text(
                     text = when (screenState.source) {
-                        AppSource.GitHub -> LocalContext.current.gitHubVersion(screenState.app.appId, screenState.app.versionName)
+                        AppSource.ReleaseFeed -> LocalContext.current.releaseVersion(screenState.app.appId, screenState.app.versionName)
                         AppSource.PlayStore -> if (appPrice.isFree) stringResource(R.string.free) else appPrice.text
                     },
                     modifier = Modifier
@@ -718,16 +718,16 @@ private fun ChangelogItem(change: AppChange, onEvent: (DetailsEvent) -> Unit) {
 
 @Composable
 private fun ChangelogItemHeader(change: AppChange) {
-    val isGitHub = AppSource.fromId(change.appId) == AppSource.GitHub
+    val isReleaseFeed = AppSource.fromId(change.appId) == AppSource.ReleaseFeed
     Row(modifier = Modifier.fillMaxWidth()) {
         val iconModifier = Modifier.size(16.dp).padding(end = 4.dp)
-        if (isGitHub) {
+        if (isReleaseFeed) {
             Icon(Icons.Default.RssFeed, contentDescription = null, modifier = iconModifier, tint = MaterialTheme.colorScheme.primary)
         } else {
             StoreVersionSignIcon(tint = MaterialTheme.colorScheme.primary, modifier = iconModifier)
         }
         Text(
-            text = if (isGitHub) change.versionName else "${change.versionName} (${change.versionCode})",
+            text = if (isReleaseFeed) change.versionName else "${change.versionName} (${change.versionCode})",
             modifier = Modifier.weight(1f),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,

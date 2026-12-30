@@ -1,4 +1,4 @@
-package com.anod.appwatcher.github
+package com.anod.appwatcher.releases
 
 import android.net.Uri
 import android.util.Xml
@@ -18,18 +18,18 @@ import okhttp3.Response
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
 
-internal data class GitHubRelease(val tag: String, val updated: Instant, val notes: String)
+internal data class FeedRelease(val tag: String, val updated: Instant, val notes: String)
 
-internal class GitHubHttpException(val statusCode: Int) : IOException("GitHub HTTP $statusCode")
+internal class ReleaseFeedHttpException(val statusCode: Int) : IOException("Release feed HTTP $statusCode")
 
-internal fun interface GitHubFeed {
-    suspend fun load(repository: GitHubRepository): List<GitHubRelease>
+internal fun interface ReleaseFeed {
+    suspend fun load(repository: ReleaseRepository): List<FeedRelease>
 }
 
-internal class AtomGitHubFeed(client: OkHttpClient, cache: Cache) : GitHubFeed {
+internal class AtomReleaseFeed(client: OkHttpClient, cache: Cache) : ReleaseFeed {
     private val http = client.newBuilder().cache(cache).followRedirects(false).callTimeout(20, TimeUnit.SECONDS).build()
 
-    override suspend fun load(repository: GitHubRepository): List<GitHubRelease> = suspendCancellableCoroutine { continuation ->
+    override suspend fun load(repository: ReleaseRepository): List<FeedRelease> = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder().url(repository.feedUrl).header("Accept", "application/atom+xml").build()
         val call = http.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -42,9 +42,9 @@ internal class AtomGitHubFeed(client: OkHttpClient, cache: Cache) : GitHubFeed {
         })
     }
 
-    private fun readFeed(response: Response, host: ReleaseHost): List<GitHubRelease> {
-        if (!response.isSuccessful) throw GitHubHttpException(response.code)
-        if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("GitHub feed too large")
+    private fun readFeed(response: Response, host: ReleaseHost): List<FeedRelease> {
+        if (!response.isSuccessful) throw ReleaseFeedHttpException(response.code)
+        if (response.body.source().request(4L * 1024 * 1024 + 1)) throw IOException("Release feed too large")
         return parseReleases(response.body.byteStream(), host)
     }
 }
@@ -58,10 +58,10 @@ private fun ReleaseHost.releaseTag(id: String): String? = when (this) {
     ReleaseHost.GitLab -> gitLabReleaseId.matchEntire(id)?.groupValues?.get(1)?.let(Uri::decode)
 }
 
-// GitHub orders entries by release, not by <updated> (edits also change that timestamp).
-internal fun parseReleases(input: InputStream, host: ReleaseHost = ReleaseHost.GitHub): List<GitHubRelease> {
+// Release feeds order entries by release, not by <updated> (edits also change that timestamp).
+internal fun parseReleases(input: InputStream, host: ReleaseHost = ReleaseHost.GitHub): List<FeedRelease> {
     val parser = Xml.newPullParser()
-    val releases = mutableListOf<GitHubRelease>()
+    val releases = mutableListOf<FeedRelease>()
     var foundFeed = false
     try {
         parser.setInput(input, "UTF-8")
@@ -77,15 +77,15 @@ internal fun parseReleases(input: InputStream, host: ReleaseHost = ReleaseHost.G
             }
         }
     } catch (e: XmlPullParserException) {
-        throw IOException("Invalid GitHub feed", e)
+        throw IOException("Invalid release feed", e)
     } catch (e: DateTimeParseException) {
-        throw IOException("Invalid GitHub release date", e)
+        throw IOException("Invalid release date", e)
     }
-    if (!foundFeed) throw IOException("Missing GitHub feed")
+    if (!foundFeed) throw IOException("Missing release feed")
     return releases.distinctBy { it.tag }
 }
 
-private fun XmlPullParser.readRelease(host: ReleaseHost): GitHubRelease {
+private fun XmlPullParser.readRelease(host: ReleaseHost): FeedRelease {
     var tag: String? = null
     var updated: Instant? = null
     var notes = ""
@@ -98,9 +98,9 @@ private fun XmlPullParser.readRelease(host: ReleaseHost): GitHubRelease {
             "content" -> notes = nextText().trim().take(32_768)
         }
     }
-    return GitHubRelease(
-        tag = tag ?: throw IOException("Missing GitHub release tag"),
-        updated = updated ?: throw IOException("Missing GitHub release date"),
+    return FeedRelease(
+        tag = tag ?: throw IOException("Missing release tag"),
+        updated = updated ?: throw IOException("Missing release date"),
         notes = notes
     )
 }

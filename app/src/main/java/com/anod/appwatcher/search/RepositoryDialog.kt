@@ -43,55 +43,55 @@ import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
 import info.anodsplace.permissions.AppPermissions
 
 @Composable
-internal fun GitHubDialog(initialState: GitHubDialogState, onDismiss: () -> Unit, onSearch: (String) -> Unit, onSuccess: () -> Unit) {
-    val viewModel = viewModel(viewModelStoreOwner = rememberViewModeStoreOwner()) { GitHubDialogViewModel(initialState) }
+internal fun RepositoryDialog(initialState: RepositoryDialogState, onDismiss: () -> Unit, onSearch: (String) -> Unit, onSuccess: () -> Unit) {
+    val viewModel = viewModel(viewModelStoreOwner = rememberViewModeStoreOwner()) { RepositoryDialogViewModel(initialState) }
     val state by viewModel.viewStates.collectAsState()
     val context = LocalContext.current
     val currentOnSuccess by rememberUpdatedState(onSuccess)
     val permission = rememberLauncherForActivityResult(AppPermissions.Request()) {
-        viewModel.handleEvent(GitHubDialogEvent.NotificationPermission(it[POST_NOTIFICATIONS_PERMISSION] == true))
+        viewModel.handleEvent(RepositoryDialogEvent.NotificationPermission(it[POST_NOTIFICATIONS_PERMISSION] == true))
     }
     LaunchedEffect(viewModel) {
         viewModel.viewActions.collect { action ->
             when (action) {
-                GitHubDialogAction.RequestNotifications -> if (isPostNotificationsPermissionRequired()) {
+                RepositoryDialogAction.RequestNotifications -> if (isPostNotificationsPermissionRequired()) {
                     permission.launch(postNotificationsPermissionRequestInput())
                 } else {
-                    viewModel.handleEvent(GitHubDialogEvent.NotificationPermission(false))
+                    viewModel.handleEvent(RepositoryDialogEvent.NotificationPermission(false))
                 }
-                is GitHubDialogAction.Message -> Toast.makeText(context, action.text, Toast.LENGTH_SHORT).show()
-                GitHubDialogAction.Added -> currentOnSuccess()
+                is RepositoryDialogAction.Message -> Toast.makeText(context, action.text, Toast.LENGTH_SHORT).show()
+                RepositoryDialogAction.Added -> currentOnSuccess()
             }
         }
     }
-    GitHubDialogContent(state, onDismiss, onSearch, viewModel::handleEvent)
+    RepositoryDialogContent(state, onDismiss, onSearch, viewModel::handleEvent)
 }
 
 @Composable
-private fun GitHubDialogContent(state: GitHubDialogState, onDismiss: () -> Unit, onSearch: (String) -> Unit, onEvent: (GitHubDialogEvent) -> Unit) {
+private fun RepositoryDialogContent(state: RepositoryDialogState, onDismiss: () -> Unit, onSearch: (String) -> Unit, onEvent: (RepositoryDialogEvent) -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) onEvent(GitHubDialogEvent.ImportObtainium(uri))
+        if (uri != null) onEvent(RepositoryDialogEvent.ImportObtainium(uri))
     }
-    val allWatched = state is GitHubDialogState.Review && state.allWatched
+    val allWatched = state is RepositoryDialogState.Review && state.allWatched
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(if (state is GitHubDialogState.Review) R.string.github_review else R.string.add_github)) },
+        title = { Text(stringResource(if (state is RepositoryDialogState.Review) R.string.release_review else R.string.add_release)) },
         text = {
             when (state) {
-                is GitHubDialogState.Reading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                is GitHubDialogState.Review -> RepositorySelection(state, onEvent)
-                is GitHubDialogState.Entry -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                is RepositoryDialogState.Reading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                is RepositoryDialogState.Review -> RepositorySelection(state, onEvent)
+                is RepositoryDialogState.Entry -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = state.text,
-                        onValueChange = { onEvent(GitHubDialogEvent.Input(it)) },
-                        label = { Text(stringResource(R.string.github_input)) },
+                        onValueChange = { onEvent(RepositoryDialogEvent.Input(it)) },
+                        label = { Text(stringResource(R.string.release_input)) },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { if (state.text.isNotBlank()) onSearch(state.text) })
                     )
                     TextButton(onClick = { picker.launch(arrayOf("application/json", "text/plain")) }) {
-                        Text(stringResource(R.string.github_import))
+                        Text(stringResource(R.string.release_import))
                     }
                     if (state.message.isNotEmpty()) Text(state.message, style = MaterialTheme.typography.bodySmall)
                 }
@@ -99,15 +99,15 @@ private fun GitHubDialogContent(state: GitHubDialogState, onDismiss: () -> Unit,
         },
         confirmButton = {
             when (state) {
-                is GitHubDialogState.Reading -> Unit
-                is GitHubDialogState.Entry -> Button(onClick = { onSearch(state.text) }, enabled = state.text.isNotBlank()) {
+                is RepositoryDialogState.Reading -> Unit
+                is RepositoryDialogState.Entry -> Button(onClick = { onSearch(state.text) }, enabled = state.text.isNotBlank()) {
                     Text(stringResource(R.string.search_action))
                 }
-                is GitHubDialogState.Review -> if (allWatched) {
+                is RepositoryDialogState.Review -> if (allWatched) {
                     TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
                 } else {
-                    Button(onClick = { onEvent(GitHubDialogEvent.Add) }, enabled = !state.busy && state.selected.isNotEmpty()) {
-                        Text(stringResource(R.string.github_import_count, state.selected.size))
+                    Button(onClick = { onEvent(RepositoryDialogEvent.Add) }, enabled = !state.busy && state.selected.isNotEmpty()) {
+                        Text(stringResource(R.string.release_import_count, state.selected.size))
                     }
                 }
             }
@@ -121,7 +121,7 @@ private fun GitHubDialogContent(state: GitHubDialogState, onDismiss: () -> Unit,
 }
 
 @Composable
-private fun RepositorySelection(state: GitHubDialogState.Review, onEvent: (GitHubDialogEvent) -> Unit) {
+private fun RepositorySelection(state: RepositoryDialogState.Review, onEvent: (RepositoryDialogEvent) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         LazyColumn(Modifier.heightIn(max = 320.dp)) {
             items(state.repositories, key = { it.id }) { repo ->
@@ -135,7 +135,7 @@ private fun RepositorySelection(state: GitHubDialogState.Review, onEvent: (GitHu
                             value = checked,
                             enabled = enabled,
                             role = Role.Checkbox,
-                            onValueChange = { onEvent(GitHubDialogEvent.Toggle(repo.id)) }
+                            onValueChange = { onEvent(RepositoryDialogEvent.Toggle(repo.id)) }
                         )
                         .heightIn(min = 48.dp)
                         .padding(vertical = 6.dp),

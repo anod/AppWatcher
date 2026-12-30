@@ -92,18 +92,18 @@
     </string-array>
 
     <string name="navdrawer_item_add">Add</string>
-    <string name="github_review">Import repositories</string>
-    <string name="github_input">GitHub owner/repo or GitHub/GitLab link</string>
-    <string name="github_import">Import from Obtainium</string>
-    <string name="github_import_count">Add (%1$d)</string>
-    <string name="github_import_preview">Skipped: %1$d (unsupported or duplicate)</string>
-    <string name="github_invalid">No valid GitHub or GitLab repositories found.</string>
-    <string name="github_add_failed">Could not read the release feed. Check the repository and your connection.</string>
-    <string name="github_add_result">Added: %1$d. Already watched: %2$d. Failed or skipped: %3$d.</string>
-    <string name="github_refresh_failed">Some release feeds could not be refreshed.</string>
-    <string name="github_no_releases">%1$s · No releases yet</string>
-    <string name="github_version">%1$s · %2$s</string>
-    <string name="github_open_release">Open release page</string>
+    <string name="release_review">Import repositories</string>
+    <string name="release_input">GitHub owner/repo or GitHub/GitLab link</string>
+    <string name="release_import">Import from Obtainium</string>
+    <string name="release_import_count">Add (%1$d)</string>
+    <string name="release_import_preview">Skipped: %1$d (unsupported or duplicate)</string>
+    <string name="release_invalid">No valid GitHub or GitLab repositories found.</string>
+    <string name="release_add_failed">Could not read the release feed. Check the repository and your connection.</string>
+    <string name="release_add_result">Added: %1$d. Already watched: %2$d. Failed or skipped: %3$d.</string>
+    <string name="release_refresh_failed">Some release feeds could not be refreshed.</string>
+    <string name="release_none">%1$s · No releases yet</string>
+    <string name="release_version">%1$s · %2$s</string>
+    <string name="release_open_release">Open release page</string>
     <string name="navdrawer_item_refresh">Update</string>
     <string name="navdrawer_item_settings">Settings</string>
 
@@ -142,8 +142,8 @@
     <string name="add_submit">Submit name or link</string>
     <string name="add_play_store">Play Store</string>
     <string name="add_play_hint">App name, package ID or Play Store link</string>
-    <string name="add_github">GitHub / GitLab</string>
-    <string name="add_github_hint">GitHub owner/repo, GitLab link, Atom feed or Obtainium import</string>
+    <string name="add_release">GitHub / GitLab</string>
+    <string name="add_release_hint">GitHub owner/repo, GitLab link, Atom feed or Obtainium import</string>
     <string name="tag_name">Tag name</string>
     <string name="save">Save</string>
     <string name="delete">Delete</string>

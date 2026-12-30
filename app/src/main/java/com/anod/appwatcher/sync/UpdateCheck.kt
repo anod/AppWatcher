@@ -30,8 +30,8 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.preserveCachedMetadata
 import com.anod.appwatcher.database.entities.toApp
-import com.anod.appwatcher.github.GitHubHttpException
-import com.anod.appwatcher.github.GitHubWatchList
+import com.anod.appwatcher.releases.ReleaseFeedHttpException
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.PackageStateCache
@@ -92,7 +92,7 @@ class UpdateCheck internal constructor(
     private val playSessionCoordinator: PlaySessionCoordinator,
     private val deviceRegistrationNotification: DeviceRegistrationNotification,
     private val driveSyncProblems: DriveSyncProblems,
-    private val gitHubWatchList: GitHubWatchList,
+    private val releaseWatchList: ReleaseWatchList,
     private val koin: Koin,
     /** Caps active sync time after acquiring the session; WorkManager cancellation also interrupts the session wait. */
     private val syncTimeout: Duration
@@ -100,7 +100,7 @@ class UpdateCheck internal constructor(
 
     private val syncMutex = Mutex()
 
-    private data class SyncOutcome(val schedule: Schedule, val gitHubFailed: Boolean, val interactionRequired: Boolean = false) {
+    private data class SyncOutcome(val schedule: Schedule, val feedFailed: Boolean, val interactionRequired: Boolean = false) {
         val updateCount = if (schedule.result == Schedule.STATUS_SUCCESS || schedule.found > 0) schedule.found else -1
     }
 
@@ -161,7 +161,7 @@ class UpdateCheck internal constructor(
         const val SYNC_STOP = "com.anod.appwatcher.sync.start"
         const val SYNC_PROGRESS = "com.anod.appwatcher.sync.progress"
         const val EXTRA_UPDATES_COUNT = "extra_updates_count"
-        const val EXTRA_GITHUB_FAILED = "extra_github_failed"
+        const val EXTRA_FEED_FAILED = "extra_feed_failed"
         const val EXTRA_PLAY_ACCOUNT_REQUIRED = "extra_play_account_required"
         const val EXTRA_PLAY_TOKEN_FAILED = "extra_play_token_failed"
     }
@@ -169,17 +169,17 @@ class UpdateCheck internal constructor(
     suspend fun perform(extras: Data): Int = syncMutex.withLock {
         val manualSync = extras.getBoolean(EXTRAS_MANUAL, false)
         AppLog.i("Perform ${if (manualSync) "manual" else "scheduled"} sync", "UpdateCheck")
-        val gitHubApps = database.apps().gitHubApps()
-        val needsPlay = gitHubApps.isEmpty() || database.apps().hasPlayStoreApps()
+        val releaseFeedApps = database.apps().releaseFeedApps()
+        val needsPlay = releaseFeedApps.isEmpty() || database.apps().hasPlayStoreApps()
         playSessionCoordinator.withSyncSession(needsPlay) { releasePlay ->
             // A cancelled run must still get the id of its committed row so it can finish it.
             val schedule = withContext(NonCancellable) {
                 Schedule(manualSync).let { it.copy(id = SchedulesTable.Queries.insert(it, database)) }
             }
-            var outcome = SyncOutcome(schedule, gitHubFailed = false)
+            var outcome = SyncOutcome(schedule, feedFailed = false)
             try {
                 outcome = withTimeout(syncTimeout) {
-                    syncSerialized(schedule, gitHubApps, needsPlay, releasePlay)
+                    syncSerialized(schedule, releaseFeedApps, needsPlay, releasePlay)
                 }
             } catch (e: CancellationException) {
                 val timedOut = e is TimeoutCancellationException
@@ -214,12 +214,12 @@ class UpdateCheck internal constructor(
 
     private suspend fun syncSerialized(
         schedule: Schedule,
-        gitHubApps: List<App>,
+        releaseFeedApps: List<App>,
         needsPlay: Boolean,
         releasePlay: () -> Unit
     ): SyncOutcome = withContext(Dispatchers.Default) {
         val manualSync = schedule.reason == Schedule.REASON_MANUAL
-        if (preferences.account == null && gitHubApps.isEmpty()) {
+        if (preferences.account == null && releaseFeedApps.isEmpty()) {
             AppLog.w("No active account, skipping sync...", "UpdateCheck")
             return@withContext skipSync(schedule, Schedule.STATUS_FAILED_NO_ACCOUNT)
         }
@@ -256,19 +256,19 @@ class UpdateCheck internal constructor(
         }
         val updatedApps = play.updates.toMutableList()
         var checked = play.checked
-        var gitHubFailures = 0
+        var feedFailures = 0
         var interrupted = false
         val finished: Schedule
         try {
-            if (gitHubApps.isNotEmpty()) {
+            if (releaseFeedApps.isNotEmpty()) {
                 val reportedFailures = mutableSetOf<String>()
-                gitHubWatchList.refresh(gitHubApps, lastUpdatesViewed) { batch ->
+                releaseWatchList.refresh(releaseFeedApps, lastUpdatesViewed) { batch ->
                     checked += batch.checked
                     updatedApps.addAll(batch.updates)
-                    gitHubFailures += batch.failures.size
+                    feedFailures += batch.failures.size
                     for (error in batch.failures) {
                         if (reportedFailures.add(SyncFailureException.signature(error))) {
-                            reportFailure(schedule.finish(Schedule.STATUS_FAILED), SyncFailureStage.GITHUB_FEED, error)
+                            reportFailure(schedule.finish(Schedule.STATUS_FAILED), SyncFailureStage.RELEASE_FEED, error)
                         }
                     }
                 }
@@ -279,16 +279,16 @@ class UpdateCheck internal constructor(
         } finally {
             // A stopped worker must not lose results already committed by Play or an earlier feed batch.
             val status = when {
-                checked < play.checked + gitHubApps.size -> Schedule.STATUS_FAILED
+                checked < play.checked + releaseFeedApps.size -> Schedule.STATUS_FAILED
                 play.status != Schedule.STATUS_SUCCESS -> play.status
-                gitHubFailures > 0 && gitHubFailures == checked -> Schedule.STATUS_FAILED
+                feedFailures > 0 && feedFailures == checked -> Schedule.STATUS_FAILED
                 else -> Schedule.STATUS_SUCCESS
             }
             // Leave interrupted rows unfinished for markInterrupted, retaining committed batch counts.
             finished = if (interrupted) {
-                schedule.copy(checked = checked, found = updatedApps.size, unavailable = play.unavailable + gitHubFailures)
+                schedule.copy(checked = checked, found = updatedApps.size, unavailable = play.unavailable + feedFailures)
             } else {
-                schedule.finish(status, checked, updatedApps.size, play.unavailable + gitHubFailures)
+                schedule.finish(status, checked, updatedApps.size, play.unavailable + feedFailures)
             }
             withContext(NonCancellable) {
                 SchedulesTable.Queries.save(finished, database)
@@ -297,7 +297,7 @@ class UpdateCheck internal constructor(
                     preferences.isLastUpdatesViewed = false
                 }
                 if (status == Schedule.STATUS_SUCCESS || updatedApps.isNotEmpty()) {
-                    notifyIfNeeded(manualSync, updatedApps, finished, if (lastUpdatesViewed) emptyList() else gitHubApps)
+                    notifyIfNeeded(manualSync, updatedApps, finished, if (lastUpdatesViewed) emptyList() else releaseFeedApps)
                 }
             }
         }
@@ -307,7 +307,7 @@ class UpdateCheck internal constructor(
 
         performMaintenance(manualSync, finished.finish)
         AppLog.d("Finish::perform()")
-        SyncOutcome(finished, gitHubFailed = manualSync && gitHubFailures > 0, interactionRequired = play is PlayResult.InteractionRequired)
+        SyncOutcome(finished, feedFailed = manualSync && feedFailures > 0, interactionRequired = play is PlayResult.InteractionRequired)
     }
 
     private fun reportFailure(schedule: Schedule, stage: SyncFailureStage, cause: Throwable) {
@@ -315,7 +315,7 @@ class UpdateCheck internal constructor(
         AppLog.e(checkNotNull(failure.message), "UpdateCheck", failure)
     }
 
-    private suspend fun unreadGitHubUpdates(apps: List<App>): List<UpdatedApp> {
+    private suspend fun unreadFeedUpdates(apps: List<App>): List<UpdatedApp> {
         val unread = apps.filter { it.status == App.STATUS_UPDATED }.associateBy { it.rowId }
         return AppListTable.Queries.loadAppList(unread.keys.toList(), database.apps()).mapNotNull { item ->
             // Skip rows updated again, unwatched or replaced while the feeds were loading.
@@ -328,7 +328,7 @@ class UpdateCheck internal constructor(
     private suspend fun skipSync(schedule: Schedule, status: Int): SyncOutcome {
         val skipped = schedule.finish(status)
         SchedulesTable.Queries.save(skipped, database)
-        return SyncOutcome(skipped, gitHubFailed = false)
+        return SyncOutcome(skipped, feedFailed = false)
     }
 
     private fun finishSync(outcome: SyncOutcome) {
@@ -340,7 +340,7 @@ class UpdateCheck internal constructor(
         context.sendBroadcast(Intent(SYNC_STOP).apply {
             `package` = context.actual.packageName
             if (outcome.updateCount >= 0) putExtra(EXTRA_UPDATES_COUNT, outcome.updateCount)
-            putExtra(EXTRA_GITHUB_FAILED, outcome.gitHubFailed)
+            putExtra(EXTRA_FEED_FAILED, outcome.feedFailed)
             putExtra(EXTRA_PLAY_ACCOUNT_REQUIRED, manual && playAccountRequired)
             putExtra(EXTRA_PLAY_TOKEN_FAILED, manual && schedule.result == Schedule.STATUS_FAILED_NO_TOKEN && !outcome.interactionRequired)
         })
@@ -872,7 +872,7 @@ class UpdateCheck internal constructor(
             }
             sn.cancel()
         } else if (updatedApps.isNotEmpty()) {
-            val candidates = if (unreadFeeds.isEmpty()) updatedApps else updatedApps + unreadGitHubUpdates(unreadFeeds)
+            val candidates = if (unreadFeeds.isEmpty()) updatedApps else updatedApps + unreadFeedUpdates(unreadFeeds)
             val filter = SyncNotification.Filter(preferences)
             val filteredApps = if (filter.hasFilters) {
                 filter.apply(candidates)
@@ -1184,7 +1184,7 @@ private fun isTransientChunkFailure(error: Exception): Boolean =
 private fun Throwable.syncFailureDescription(): String {
     val details = when (this) {
         is DfeServerError -> " [statusCode=${statusCode ?: "none"}]"
-        is GitHubHttpException -> " [statusCode=$statusCode]"
+        is ReleaseFeedHttpException -> " [statusCode=$statusCode]"
         else -> ""
     }
     return "${javaClass.name}$details"
@@ -1193,7 +1193,7 @@ private fun Throwable.syncFailureDescription(): String {
 internal enum class SyncFailureStage(val value: String) {
     SESSION_INITIALIZATION("session-initialization"),
     PLAY_STORE_UPDATE_CHECK("play-store-update-check"),
-    GITHUB_FEED("github-feed")
+    RELEASE_FEED("release-feed")
 }
 
 /** Reported when a sync stops without recording a result; carries no cause so crash filters keep it. */
@@ -1233,7 +1233,7 @@ internal class SyncFailureException(
             val statusCode = causes.firstNotNullOfOrNull {
                 when (it) {
                     is DfeServerError -> it.statusCode
-                    is GitHubHttpException -> it.statusCode
+                    is ReleaseFeedHttpException -> it.statusCode
                     else -> null
                 }
             }

@@ -18,7 +18,7 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.AppTag
 import com.anod.appwatcher.database.entities.PackageRowPair
 import com.anod.appwatcher.database.entities.Tag
-import com.anod.appwatcher.github.RELEASE_FEED_GLOB
+import com.anod.appwatcher.releases.RELEASE_FEED_GLOB
 import com.anod.appwatcher.preferences.Preferences
 import info.anodsplace.ktx.chunked
 import info.anodsplace.ktx.dayStartAgoMillis
@@ -75,10 +75,10 @@ interface AppListTable {
     suspend fun loadApp(appId: String): App?
 
     @Query("SELECT * FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$RELEASE_FEED_GLOB' AND ${Columns.STATUS} != ${App.STATUS_DELETED}")
-    suspend fun gitHubApps(): List<App>
+    suspend fun releaseFeedApps(): List<App>
 
     @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} GLOB '$RELEASE_FEED_GLOB' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
-    suspend fun hasGitHubApps(): Boolean
+    suspend fun hasReleaseFeedApps(): Boolean
 
     @Query("SELECT EXISTS(SELECT 1 FROM $TABLE WHERE ${Columns.APP_ID} NOT GLOB '$RELEASE_FEED_GLOB' AND ${Columns.STATUS} != ${App.STATUS_DELETED})")
     suspend fun hasPlayStoreApps(): Boolean

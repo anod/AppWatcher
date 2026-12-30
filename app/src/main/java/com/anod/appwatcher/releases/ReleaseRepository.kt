@@ -1,4 +1,4 @@
-package com.anod.appwatcher.github
+package com.anod.appwatcher.releases
 
 import android.net.Uri
 import kotlinx.serialization.SerializationException
@@ -16,7 +16,7 @@ internal enum class ReleaseHost(val label: String, val prefix: String, val baseU
     GitLab("GitLab", "gitlab:", "https://gitlab.com/")
 }
 
-internal class GitHubRepository private constructor(val host: ReleaseHost, val name: String) {
+internal class ReleaseRepository private constructor(val host: ReleaseHost, val name: String) {
     // GitLab redirects paths with a different case, and feed requests do not follow redirects.
     val id = host.prefix + if (host == ReleaseHost.GitHub) name.lowercase() else name
     val owner = name.substringBefore('/')
@@ -46,7 +46,7 @@ internal class GitHubRepository private constructor(val host: ReleaseHost, val n
     }
 
     companion object {
-        fun fromId(id: String): GitHubRepository? = when {
+        fun fromId(id: String): ReleaseRepository? = when {
             id.startsWith(ReleaseHost.GitHub.prefix) -> parse(id.removePrefix(ReleaseHost.GitHub.prefix))
             id.startsWith(ReleaseHost.GitLab.prefix) -> parse(ReleaseHost.GitLab.baseUrl + id.removePrefix(ReleaseHost.GitLab.prefix))
             else -> null
@@ -63,7 +63,7 @@ internal class GitHubRepository private constructor(val host: ReleaseHost, val n
             RegexOption.IGNORE_CASE
         )
 
-        fun parse(input: String): GitHubRepository? {
+        fun parse(input: String): ReleaseRepository? {
             val text = input.trim()
             if (text.startsWith(ReleaseHost.GitLab.baseUrl, ignoreCase = true)) return parseGitLab(text)
             val url = text.startsWith("https://github.com/", ignoreCase = true)
@@ -71,19 +71,19 @@ internal class GitHubRepository private constructor(val host: ReleaseHost, val n
             val match = repository.matchEntire(path) ?: return null
             val (owner, repo) = match.destructured
             if (repo == "." || repo == "..") return null
-            return GitHubRepository(ReleaseHost.GitHub, "$owner/$repo")
+            return ReleaseRepository(ReleaseHost.GitHub, "$owner/$repo")
         }
 
-        private fun parseGitLab(url: String): GitHubRepository? {
+        private fun parseGitLab(url: String): ReleaseRepository? {
             val path = url.substringBefore('?').substringBefore('#').removeSuffix(".git")
             val name = gitLabProject.matchEntire(path)?.groupValues?.get(1) ?: return null
             if (name.split('/').any { it.endsWith('.') || it.endsWith(".atom") || it.endsWith(".git") }) return null
-            return GitHubRepository(ReleaseHost.GitLab, name)
+            return ReleaseRepository(ReleaseHost.GitLab, name)
         }
     }
 }
 
-internal data class RepositoryImport(val repositories: List<GitHubRepository>, val skipped: Int)
+internal data class RepositoryImport(val repositories: List<ReleaseRepository>, val skipped: Int)
 
 // Recognize even malformed exports and links before they can reach Play search.
 internal fun isRepositoryInput(text: String): Boolean =
@@ -93,7 +93,7 @@ internal fun isRepositoryInput(text: String): Boolean =
             line.startsWith("https://apps.obtainium.imranr.dev/", ignoreCase = true) ||
             line.startsWith("https://github.com/", ignoreCase = true) ||
             line.startsWith(ReleaseHost.GitLab.baseUrl, ignoreCase = true) ||
-            GitHubRepository.parse(line) != null
+            ReleaseRepository.parse(line) != null
     }
 
 private const val OBTAINIUM_REDIRECT = "https://apps.obtainium.imranr.dev/redirect?r="
@@ -114,12 +114,12 @@ internal fun parseRepositories(input: String): RepositoryImport {
                 val uri = Uri.parse(link)
                 val data = uri.getQueryParameter("url") ?: uri.path.orEmpty().removePrefix("/")
                 when (uri.host) {
-                    "add" -> listOf(GitHubRepository.parse(data))
+                    "add" -> listOf(ReleaseRepository.parse(data))
                     "app", "apps" -> obtainiumRepositories(data)
                     else -> listOf(null)
                 }
             } else {
-                listOf(GitHubRepository.parse(link))
+                listOf(ReleaseRepository.parse(link))
             }
         }
     }
@@ -127,7 +127,7 @@ internal fun parseRepositories(input: String): RepositoryImport {
     return RepositoryImport(repositories, candidates.size - repositories.size)
 }
 
-private fun obtainiumRepositories(text: String): List<GitHubRepository?> {
+private fun obtainiumRepositories(text: String): List<ReleaseRepository?> {
     val root = try {
         Json.parseToJsonElement(text)
     } catch (_: SerializationException) {
@@ -140,6 +140,6 @@ private fun obtainiumRepositories(text: String): List<GitHubRepository?> {
     }
     return apps.map { app ->
         val url = ((app as? JsonObject)?.get("url") as? JsonPrimitive)?.content
-        url?.let(GitHubRepository::parse)
+        url?.let(ReleaseRepository::parse)
     }
 }

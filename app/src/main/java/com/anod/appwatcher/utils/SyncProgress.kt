@@ -16,7 +16,7 @@ enum class SyncProgress {
     Refreshing,
     Finished,
     NoUpdates,
-    GitHubFailed,
+    FeedFailed,
     PlayTokenFailed,
     PlayAccountRequired;
 
@@ -29,12 +29,12 @@ fun syncProgressFlow(application: Application): Flow<SyncProgress> = callbackFlo
             when (intent.action) {
                 UpdateCheck.SYNC_PROGRESS -> trySendBlocking(SyncProgress.Refreshing)
                 UpdateCheck.SYNC_STOP -> {
-                    val gitHubFailed = intent.getBooleanExtra(UpdateCheck.EXTRA_GITHUB_FAILED, false)
-                    if (gitHubFailed) trySendBlocking(SyncProgress.GitHubFailed)
+                    val feedFailed = intent.getBooleanExtra(UpdateCheck.EXTRA_FEED_FAILED, false)
+                    if (feedFailed) trySendBlocking(SyncProgress.FeedFailed)
                     val progress = when {
                         intent.getBooleanExtra(UpdateCheck.EXTRA_PLAY_ACCOUNT_REQUIRED, false) -> SyncProgress.PlayAccountRequired
                         intent.getBooleanExtra(UpdateCheck.EXTRA_PLAY_TOKEN_FAILED, false) -> SyncProgress.PlayTokenFailed
-                        gitHubFailed -> return
+                        feedFailed -> return
                         intent.getIntExtra(UpdateCheck.EXTRA_UPDATES_COUNT, -1) == 0 -> SyncProgress.NoUpdates
                         else -> SyncProgress.Finished
                     }

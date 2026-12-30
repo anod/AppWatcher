@@ -20442,8 +20442,8 @@ SPLcom/anod/appwatcher/database/AppListTable_Impl;-><clinit>()V
 SPLcom/anod/appwatcher/database/AppListTable_Impl;-><init>(Landroidx/room/RoomDatabase;)V
 SPLcom/anod/appwatcher/database/AppListTable_Impl;->_loadRowIds$lambda$0(Ljava/lang/String;Ljava/util/List;Landroidx/sqlite/SQLiteConnection;)Ljava/util/List;
 SPLcom/anod/appwatcher/database/AppListTable_Impl;->_loadRowIds(Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-SPLcom/anod/appwatcher/database/AppListTable_Impl;->hasGitHubApps$lambda$0(Ljava/lang/String;Landroidx/sqlite/SQLiteConnection;)Z
-SPLcom/anod/appwatcher/database/AppListTable_Impl;->hasGitHubApps(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+SPLcom/anod/appwatcher/database/AppListTable_Impl;->hasReleaseFeedApps$lambda$0(Ljava/lang/String;Landroidx/sqlite/SQLiteConnection;)Z
+SPLcom/anod/appwatcher/database/AppListTable_Impl;->hasReleaseFeedApps(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLcom/anod/appwatcher/database/AppListTable_Impl;->loadRowIds(Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 SPLcom/anod/appwatcher/database/AppListTable_Impl;->loadRowSnapshots$lambda$0(Ljava/lang/String;Landroidx/room/RoomRawQuery;Landroidx/sqlite/SQLiteConnection;)Ljava/util/List;
 SPLcom/anod/appwatcher/database/AppListTable_Impl;->loadRowSnapshots(Landroidx/sqlite/db/SupportSQLiteQuery;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -20680,8 +20680,8 @@ SPLcom/anod/appwatcher/diagnostics/DiagnosticStorageState;-><clinit>()V
 SPLcom/anod/appwatcher/diagnostics/DiagnosticStorageState;-><init>(JLjava/lang/Long;JJZ)V
 SPLcom/anod/appwatcher/diagnostics/DiagnosticStorageState;-><init>(JLjava/lang/Long;JJZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 Lcom/anod/appwatcher/diagnostics/WorkInfoSource;
-Lcom/anod/appwatcher/github/GitHubFeed;
-Lcom/anod/appwatcher/github/GitHubWatchList;
+Lcom/anod/appwatcher/releases/ReleaseFeed;
+Lcom/anod/appwatcher/releases/ReleaseWatchList;
 Lcom/anod/appwatcher/installed/ChangelogAdapter;
 Lcom/anod/appwatcher/installed/ImportBulkManager;
 Lcom/anod/appwatcher/installed/ImportInstalledTask;
