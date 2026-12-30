@@ -168,7 +168,10 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 }
             }
             is SearchViewEvent.SearchRepositories -> onSearchRequest(SearchInput.Repositories(event.query))
-            SearchViewEvent.DismissRepositories -> onSearchRequest(SearchInput.Edit(viewState.searchQuery))
+            SearchViewEvent.DismissRepositories -> {
+                repositoryImportOwner.viewModelStore.clear()
+                onSearchRequest(SearchInput.Edit(viewState.searchQuery))
+            }
             SearchViewEvent.OnResume -> if (viewState.acceptsPlayAccount) resumeAccountInitialization()
             is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
             is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
