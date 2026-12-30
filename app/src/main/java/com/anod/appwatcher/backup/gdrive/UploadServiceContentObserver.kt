@@ -37,4 +37,10 @@ class UploadServiceContentObserver(private val context: Context, private val pre
 
     @Synchronized
     internal fun cancel() = UploadService.cancel(context)
+
+    /** Uploads later watch list changes; registering again replaces an earlier registration. */
+    internal fun observe(invalidationTracker: InvalidationTracker) {
+        invalidationTracker.removeObserver(this)
+        invalidationTracker.addObserver(this)
+    }
 }

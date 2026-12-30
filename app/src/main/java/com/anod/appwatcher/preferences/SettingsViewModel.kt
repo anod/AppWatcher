@@ -29,7 +29,6 @@ import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.sync.UpdatedApp
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.prefs
-import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.oss.licenses.v2.OssLicensesMenuActivity
 import info.anodsplace.applog.AppLog
 import info.anodsplace.compose.PreferenceItem
@@ -272,20 +271,13 @@ class SettingsViewModel(private val savedState: SavedStateHandle) :
         when (val result = event.result) {
             is DriveSignInResult.Connected -> if (driveSyncProblems.accountSelected(event.request, result.account)) {
                 val observer = get<UploadServiceContentObserver>()
-                val invalidationTracker = get<AppsDatabase>().invalidationTracker
-                invalidationTracker.removeObserver(observer)
-                invalidationTracker.addObserver(observer)
+                observer.observe(get<AppsDatabase>().invalidationTracker)
                 observer.schedule(ExistingWorkPolicy.REPLACE)
                 emitAction(showToastAction(resId = R.string.gdrive_connected))
             }
             is DriveSignInResult.Failed -> {
                 AppLog.w("Google Drive sign-in failed: status=${result.code}", "SettingsViewModel")
-                val message = when (result.code) {
-                    CommonStatusCodes.INVALID_ACCOUNT -> R.string.no_gdrive_account
-                    CommonStatusCodes.NETWORK_ERROR -> R.string.check_connection
-                    else -> R.string.google_drive_sync_failed
-                }
-                emitAction(showToastAction(resId = message))
+                emitAction(showToastAction(resId = result.message))
             }
             DriveSignInResult.Canceled -> Unit
         }

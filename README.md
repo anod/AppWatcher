@@ -85,8 +85,11 @@ Dependency updates prefer stable releases. Material3 stays on the release the Co
 with its Compose Foundation line (currently 1.5.0 with Foundation 1.13.x). Drive backup uses
 the device account chooser for explicit account selection and Google Identity Services for
 Drive app-data consent.
-After upgrading from legacy Google Sign-In, choose the Drive account once in Settings to resume
-backup. This account is stored only on the device and is independent of the Play Store account.
+After upgrading from legacy Google Sign-In, the main screen explains that Drive backup needs an
+update, shows the current backup setting and proposes the account remembered by Google Sign-In.
+Confirming it, or choosing another account, resumes backup in place and runs a first backup to confirm
+it worked; Settings offers the same account choice. This account is stored only on the device and is
+independent of the Play Store account.
 The first backup after reconnecting merges the existing Drive copy before uploading local changes.
 Turning backup off cancels queued and in-progress Drive transfers without stopping app update checks.
 

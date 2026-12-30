@@ -46,7 +46,6 @@ typealias TagCountList = List<Pair<Tag, Int>>
 
 @Immutable
 data class MainViewState(
-    val showDriveBackupPrompt: Boolean,
     val drawerItems: List<DrawerItem> = com.anod.appwatcher.watchlist.drawerItems,
     val account: AuthAccount? = null,
     val lastUpdate: Long = 0L,
@@ -59,7 +58,6 @@ data class MainViewState(
 
 sealed interface MainViewEvent {
     data object ChooseAccount : MainViewEvent
-    class DriveBackupPromptResult(val openSettings: Boolean) : MainViewEvent
     class AddNewTagDialog(val show: Boolean) : MainViewEvent
     class DrawerItemClick(val id: DrawerItem.Id) : MainViewEvent
     class SetAccount(val result: AccountSelectionResult) : MainViewEvent
@@ -103,7 +101,6 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
 
     init {
         viewState = MainViewState(
-            showDriveBackupPrompt = false,
             account = prefs.account,
             accountInitializedRetries = if (prefs.isDeviceRegistrationRequired) 0 else 2,
             lastUpdate = prefs.lastUpdateTime,
@@ -163,11 +160,6 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
     override fun handleEvent(event: MainViewEvent) {
         when (event) {
             is MainViewEvent.DrawerItemClick -> emitAction(MainViewAction.NavigateTo(event.id))
-            is MainViewEvent.DriveBackupPromptResult -> {
-                prefs.isDriveAccountPromptDismissed = true
-                viewState = viewState.copy(showDriveBackupPrompt = false)
-                if (event.openSettings) emitAction(MainViewAction.NavigateTo(DrawerItem.Id.Settings))
-            }
             is MainViewEvent.SetAccount -> {
                 when (event.result) {
                     AccountSelectionResult.Canceled -> Unit
@@ -202,10 +194,9 @@ class MainViewModel : BaseFlowViewModel<MainViewState, MainViewEvent, MainViewAc
     }
 
     private fun onResume() {
-        viewState = viewState.copy(
-            account = prefs.account,
-            showDriveBackupPrompt = prefs.isDriveSyncEnabled && prefs.isDriveAccountSignInRequired && !prefs.isDriveAccountPromptDismissed
-        )
+        if (viewState.account != prefs.account) {
+            viewState = viewState.copy(account = prefs.account)
+        }
         // Sync may have lost account access while this screen stayed in memory; prompt once per loss.
         if (prefs.isAccountSignInRequired && !isCurrentLossPrompted) {
             requestAccountSelection()

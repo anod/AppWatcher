@@ -133,6 +133,10 @@ class Preferences(
             if (!value) remove(DRIVE_ACCOUNT_PROMPT_DISMISSED)
         }
 
+    /** Backup was switched on before the Drive sign-in update, so the backup account has to be confirmed again. */
+    internal val isDriveAccountUpdateRequired: Boolean
+        get() = isDriveAccountSignInRequired && !devicePreferences.contains(DRIVE_ACCOUNT_NAME)
+
     internal var isDriveAccountPromptDismissed: Boolean
         get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_PROMPT_DISMISSED, false)
         set(value) = devicePreferences.edit { putBoolean(DRIVE_ACCOUNT_PROMPT_DISMISSED, value) }

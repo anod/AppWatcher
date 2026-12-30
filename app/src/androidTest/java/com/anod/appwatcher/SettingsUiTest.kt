@@ -79,20 +79,22 @@ class SettingsUiTest {
     }
 
     @Test
-    fun pausedDriveBackupOpensSettingsOnceWithoutSelectingAnAccount() {
+    fun pausedDriveBackupExplainsTheUpdateOnceWithoutSelectingAnAccount() {
         // The startup rule has removed device-specific identity, as on a legacy upgrade.
         prefs.isDriveSyncEnabled = true
         support.returnToWatchList()
-        val message = context.getString(R.string.google_drive_account_required)
-        support.waitForText(message)
-        compose.onNode(hasText(context.getString(R.string.action_settings)) and hasAnyAncestor(isDialog())).performClick()
+        val title = context.getString(R.string.google_drive_update_title)
+        support.waitForText(title)
+        compose.onNode(hasText(context.getString(R.string.google_drive_status_paused)) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNode(hasText(context.getString(R.string.not_now)) and hasAnyAncestor(isDialog())).performClick()
 
-        val title = context.getString(R.string.google_drive_choose_account)
-        robot.scrollTo(title)
-        compose.onNode(hasText(title)).assertIsDisplayed()
+        robot.open()
+        val settingsTitle = context.getString(R.string.google_drive_choose_account)
+        robot.scrollTo(settingsTitle)
+        compose.onNode(hasText(settingsTitle) and hasText(context.getString(R.string.google_drive_update_summary))).assertIsDisplayed()
         support.returnToWatchList()
 
-        compose.onNode(hasText(message) and hasAnyAncestor(isDialog())).assertDoesNotExist()
+        compose.onNode(hasText(title) and hasAnyAncestor(isDialog())).assertDoesNotExist()
         assertTrue(prefs.isDriveAccountSignInRequired)
     }
 

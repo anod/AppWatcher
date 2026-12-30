@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,12 +19,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.accounts.AccountSelectionResult
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.signin.internal.Storage
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
@@ -41,8 +44,22 @@ internal fun createCredentials(context: Context, googleAccount: Account): HttpRe
 sealed interface DriveSignInResult {
     class Connected(val account: Account) : DriveSignInResult
     data object Canceled : DriveSignInResult
-    class Failed(val code: Int) : DriveSignInResult
+    class Failed(val code: Int) : DriveSignInResult {
+        @get:StringRes
+        val message: Int
+            get() = when (code) {
+                CommonStatusCodes.INVALID_ACCOUNT -> R.string.no_gdrive_account
+                CommonStatusCodes.NETWORK_ERROR -> R.string.check_connection
+                else -> R.string.google_drive_sync_failed
+            }
+    }
 }
+
+/**
+ * The account chosen for Drive backup with Google Sign-In before the upgrade, while the device still remembers it.
+ * Google Sign-In's client was removed from play-services-auth, but its saved account is still read from the same storage.
+ */
+internal fun legacyDriveAccount(context: Context): Account? = Storage.getInstance(context).savedDefaultGoogleSignInAccount?.account
 
 internal fun driveAuthorizationRequest(account: Account): AuthorizationRequest = AuthorizationRequest.builder()
     .setAccount(account)
@@ -76,12 +93,13 @@ internal fun driveConsentResult(account: Account, result: ActivityResult, extrac
     }
 }
 
+/** Authorizes Drive backup for [account], or for the account the user picks when it is null. */
 @Composable
-internal fun DriveAccountPicker(onResult: (DriveSignInResult) -> Unit) {
+internal fun DriveAccountPicker(account: Account? = null, onResult: (DriveSignInResult) -> Unit) {
     val activity = checkNotNull(LocalActivity.current)
     val client = remember(activity) { Identity.getAuthorizationClient(activity) }
     val currentOnResult by rememberUpdatedState(onResult)
-    var selectedAccount by rememberSaveable { mutableStateOf<Account?>(null) }
+    var selectedAccount by rememberSaveable { mutableStateOf(account) }
     var awaitingResult by rememberSaveable { mutableStateOf(false) }
     val chooser = rememberLauncherForActivityResult(AccountSelectionRequest()) { result ->
         when (result) {

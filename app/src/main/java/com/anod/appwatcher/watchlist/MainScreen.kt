@@ -5,14 +5,12 @@ import android.content.Context
 import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.ActivityResultLauncher
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -23,11 +21,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.anod.appwatcher.R
 import com.anod.appwatcher.accounts.AccountSelectionRequest
 import com.anod.appwatcher.accounts.AccountSelectionResult
+import com.anod.appwatcher.backup.gdrive.DriveBackupDialog
+import com.anod.appwatcher.backup.gdrive.DriveBackupEvent
+import com.anod.appwatcher.backup.gdrive.DriveBackupPromptViewModel
 import com.anod.appwatcher.compose.AppTheme
 import com.anod.appwatcher.compose.FilterMenuAction
 import com.anod.appwatcher.compose.OpenDrawerIcon
@@ -64,6 +66,8 @@ fun MainScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (N
     )
 
     val listState by listViewModel.viewStates.collectAsState(initial = listViewModel.viewState)
+    val driveBackupViewModel = viewModel { DriveBackupPromptViewModel(createSavedStateHandle()) }
+    val drivePrompt by driveBackupViewModel.viewStates.collectAsState()
     val drawerValue = if (mainState.isDrawerOpen) DrawerValue.Open else DrawerValue.Closed
     val drawerState = rememberDrawerState(initialValue = drawerValue)
     val context = LocalContext.current
@@ -130,10 +134,14 @@ fun MainScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo: (N
                 }
             },
         )
+        if (!mainState.showNewTagDialog) {
+            DriveBackupDialog(prompt = drivePrompt, onEvent = driveBackupViewModel::handleEvent)
+        }
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         mainViewModel.handleEvent(MainViewEvent.OnResume)
+        driveBackupViewModel.handleEvent(DriveBackupEvent.Check)
     }
 }
 
@@ -230,20 +238,6 @@ fun MainScreen(
         EditTagDialog(
             tag = Tag.empty,
             onDismissRequest = { onMainEvent(MainViewEvent.AddNewTagDialog(show = false)) }
-        )
-    } else if (mainState.showDriveBackupPrompt) {
-        val dismiss = { onMainEvent(MainViewEvent.DriveBackupPromptResult(openSettings = false)) }
-        AlertDialog(
-            onDismissRequest = dismiss,
-            text = { Text(stringResource(R.string.google_drive_account_required)) },
-            confirmButton = {
-                TextButton(onClick = { onMainEvent(MainViewEvent.DriveBackupPromptResult(openSettings = true)) }) {
-                    Text(stringResource(R.string.action_settings))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel)) }
-            }
         )
     }
 }
