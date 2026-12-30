@@ -79,13 +79,13 @@ class SettingsUiTest {
     }
 
     @Test
-    fun pausedDriveBackupExplainsTheUpdateOnceWithoutSelectingAnAccount() {
+    fun pausedDriveBackupAsksToSignInAgainOnceWithoutSelectingAnAccount() {
         // The startup rule has removed device-specific identity, as on a legacy upgrade.
         prefs.isDriveSyncEnabled = true
         support.returnToWatchList()
-        val title = context.getString(R.string.google_drive_update_title)
+        val title = context.getString(R.string.google_drive_sign_in_again_title)
         support.waitForText(title)
-        compose.onNode(hasText(context.getString(R.string.google_drive_status_paused)) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNode(hasText(context.getString(R.string.google_drive_sign_in_again_message)) and hasAnyAncestor(isDialog())).assertIsDisplayed()
         compose.onNode(hasText(context.getString(R.string.not_now)) and hasAnyAncestor(isDialog())).performClick()
 
         robot.open()

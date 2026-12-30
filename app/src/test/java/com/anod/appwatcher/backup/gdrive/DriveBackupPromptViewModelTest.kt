@@ -118,14 +118,14 @@ class DriveBackupPromptViewModelTest {
 
         send(DriveBackupEvent.Check)
 
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy, lastBackup = 123L), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy), prompt)
     }
 
     @Test
-    fun updateShowsTheCurrentSettingAndConfirmsTheFirstBackupWithTheRememberedAccount() {
+    fun updateAsksToSignInAgainAndConfirmsTheFirstBackupWithTheRememberedAccount() {
         start()
         send(DriveBackupEvent.Check)
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy, lastBackup = 123L), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, legacy), prompt)
 
         send(DriveBackupEvent.Connect(legacy))
         assertEquals(legacy, (prompt as DriveBackupPrompt.Connecting).account)
@@ -135,7 +135,7 @@ class DriveBackupPromptViewModelTest {
         val connected = prompt as DriveBackupPrompt.Connected
         assertEquals(legacy, connected.account)
         assertEquals(null, connected.error)
-        assertTrue(connected.lastBackup > 123L)
+        assertTrue(preferences.lastDriveSyncTime > 123L)
         assertEquals(legacy, preferences.driveAccount)
         assertFalse(preferences.isDriveAccountSignInRequired)
         assertTrue(preferences.isDriveSyncEnabled)
@@ -154,7 +154,7 @@ class DriveBackupPromptViewModelTest {
 
         connect(legacy, DriveSignInResult.Connected(legacy))
 
-        assertEquals(DriveBackupPrompt.Connected(legacy, lastBackup = -1L, error = R.string.check_connection), prompt)
+        assertEquals(DriveBackupPrompt.Connected(legacy, error = R.string.check_connection), prompt)
         assertEquals(legacy, preferences.driveAccount)
         assertFalse(preferences.isDriveAccountSignInRequired)
         assertEquals(1, scheduledUploads().size)
@@ -175,7 +175,7 @@ class DriveBackupPromptViewModelTest {
         connect(legacy, DriveSignInResult.Connected(legacy))
 
         assertEquals(
-            DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, legacy, lastBackup = -1L, error = R.string.google_drive_account_not_found),
+            DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, legacy, error = R.string.google_drive_account_not_found),
             prompt
         )
         assertTrue(preferences.isDriveAccountSignInRequired)
@@ -189,10 +189,10 @@ class DriveBackupPromptViewModelTest {
         preferences.isDriveAccountSignInRequired = true
         start()
         send(DriveBackupEvent.Check)
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing, lastBackup = 123L), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing), prompt)
 
         connect(null, DriveSignInResult.Canceled)
-        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing, lastBackup = 123L), prompt)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, missing), prompt)
 
         connect(null, DriveSignInResult.Failed(CommonStatusCodes.NETWORK_ERROR))
         send(DriveBackupEvent.Check)

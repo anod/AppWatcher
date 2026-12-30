@@ -4,26 +4,24 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.anod.appwatcher.R
-import com.anod.appwatcher.preferences.driveBackupTime
 
-/** Shows paused Drive backup with its current setting, resumes it with the proposed account and confirms the first backup. */
+/** Asks to sign in to Google Drive again with the current account and confirms the first backup. */
 @Composable
 internal fun DriveBackupDialog(prompt: DriveBackupPrompt, onEvent: (DriveBackupEvent) -> Unit) {
     when (prompt) {
@@ -33,7 +31,7 @@ internal fun DriveBackupDialog(prompt: DriveBackupPrompt, onEvent: (DriveBackupE
             key(prompt.request) {
                 DriveAccountPicker(prompt.account) { onEvent(DriveBackupEvent.AccountResult(prompt.request, it)) }
             }
-            ProgressDialog(message = R.string.google_drive_connecting, onHide = null)
+            ProgressDialog(message = R.string.google_drive_signing_in, onHide = null)
         }
         is DriveBackupPrompt.BackingUp -> ProgressDialog(message = R.string.google_drive_backing_up, onHide = { onEvent(DriveBackupEvent.Dismiss) })
         is DriveBackupPrompt.Connected -> ConnectedDialog(prompt, onEvent)
@@ -48,26 +46,23 @@ private fun PausedDialog(prompt: DriveBackupPrompt.Paused, onEvent: (DriveBackup
     val dismiss = { onEvent(DriveBackupEvent.Dismiss) }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(stringResource(if (update) R.string.google_drive_update_title else R.string.google_drive_account_not_found)) },
+        title = { Text(stringResource(if (update) R.string.google_drive_sign_in_again_title else R.string.google_drive_account_not_found)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(if (update) R.string.google_drive_update_message else R.string.google_drive_account_missing_message))
-                CurrentSetting(
-                    status = stringResource(R.string.google_drive_status_paused),
-                    account = when {
-                        prompt.account == null -> stringResource(R.string.google_drive_status_no_account)
-                        update -> stringResource(R.string.google_drive_status_account, prompt.account.name)
-                        else -> stringResource(R.string.google_drive_status_account_missing, prompt.account.name)
-                    },
-                    lastBackup = prompt.lastBackup,
-                    onChangeAccount = proposed?.let { { onEvent(DriveBackupEvent.Connect(null)) } }
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(stringResource(if (update) R.string.google_drive_sign_in_again_message else R.string.google_drive_account_missing_message))
+                prompt.account?.let { account ->
+                    AccountRow(
+                        name = account.name,
+                        note = if (update) null else stringResource(R.string.google_drive_account_not_on_device),
+                        onChange = proposed?.let { { onEvent(DriveBackupEvent.Connect(null)) } }
+                    )
+                }
                 prompt.error?.let { ErrorText(it) }
             }
         },
         confirmButton = {
             TextButton(onClick = { onEvent(DriveBackupEvent.Connect(proposed)) }) {
-                Text(stringResource(if (proposed != null) R.string.google_drive_use_account else R.string.choose_an_account))
+                Text(stringResource(if (proposed != null) R.string.google_drive_sign_in else R.string.choose_an_account))
             }
         },
         dismissButton = {
@@ -82,22 +77,18 @@ private fun ConnectedDialog(prompt: DriveBackupPrompt.Connected, onEvent: (Drive
     val ok = @Composable { TextButton(onClick = dismiss) { Text(stringResource(android.R.string.ok)) } }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(stringResource(if (prompt.error == null) R.string.google_drive_backup_resumed_title else R.string.gdrive_connected)) },
+        title = { Text(stringResource(if (prompt.error == null) R.string.google_drive_backup_resumed_title else R.string.google_drive_first_backup_failed_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (prompt.error == null) {
                     Text(stringResource(R.string.google_drive_backup_resumed_message))
                 } else {
-                    Text(stringResource(R.string.google_drive_first_backup_failed))
-                    ErrorText(prompt.error)
-                    Text(stringResource(R.string.google_drive_backup_retry_later))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        ErrorText(prompt.error)
+                        Text(stringResource(R.string.google_drive_backup_retry_later))
+                    }
                 }
-                CurrentSetting(
-                    status = stringResource(R.string.google_drive_status_on),
-                    account = stringResource(R.string.google_drive_status_account, prompt.account.name),
-                    lastBackup = prompt.lastBackup,
-                    onChangeAccount = null
-                )
+                AccountRow(name = prompt.account.name)
             }
         },
         confirmButton = {
@@ -115,7 +106,6 @@ private fun ConnectedDialog(prompt: DriveBackupPrompt.Connected, onEvent: (Drive
 private fun ProgressDialog(@StringRes message: Int, onHide: (() -> Unit)?) {
     AlertDialog(
         onDismissRequest = { onHide?.invoke() },
-        title = { Text(stringResource(R.string.google_drive_update_title)) },
         text = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(24.dp))
@@ -129,23 +119,19 @@ private fun ProgressDialog(@StringRes message: Int, onHide: (() -> Unit)?) {
 }
 
 @Composable
-private fun CurrentSetting(status: String, account: String, lastBackup: Long, onChangeAccount: (() -> Unit)?) {
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = stringResource(R.string.google_drive_current_setting),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(status)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = account, modifier = Modifier.weight(1f))
-                if (onChangeAccount != null) {
-                    TextButton(onClick = onChangeAccount) { Text(stringResource(R.string.google_drive_change_account)) }
-                }
-            }
-            Text(stringResource(R.string.google_drive_status_last_backup, driveBackupTime(LocalContext.current, lastBackup)))
+private fun AccountRow(name: String, note: String? = null, onChange: (() -> Unit)? = null) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(
+            imageVector = Icons.Filled.AccountCircle,
+            contentDescription = null,
+            modifier = Modifier.size(40.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = name, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            note?.let { Text(text = it, style = MaterialTheme.typography.bodySmall) }
         }
+        onChange?.let { TextButton(onClick = it) { Text(stringResource(R.string.google_drive_change_account)) } }
     }
 }
 

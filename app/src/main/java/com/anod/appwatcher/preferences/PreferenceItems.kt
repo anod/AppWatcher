@@ -14,18 +14,19 @@ import java.util.Locale
 private val appVersion: String
     get() = "%s (%d)".format(Locale.US, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
 
-/** When the list was last backed up to Google Drive, or "never". */
-internal fun driveBackupTime(context: Context, time: Long): String = if (time == -1L) {
-    context.getString(R.string.never)
-} else {
-    DateUtils.getRelativeDateTimeString(context, time, 0, DateUtils.WEEK_IN_MILLIS, DateUtils.FORMAT_ABBREV_ALL).toString()
-}
-
 private fun renderDriveSyncTime(prefs: Preferences, context: Context): String {
     if (prefs.isDriveAccountSignInRequired) {
         return context.getString(if (prefs.isDriveAccountUpdateRequired) R.string.google_drive_update_summary else R.string.google_drive_account_required)
     }
-    return context.getString(R.string.pref_descr_drive_sync_now, driveBackupTime(context, prefs.lastDriveSyncTime))
+    val time = prefs.lastDriveSyncTime
+    return if (time == (-1).toLong()) {
+        context.getString(R.string.pref_descr_drive_sync_now, context.getString(R.string.never))
+    } else {
+        context.getString(
+            R.string.pref_descr_drive_sync_now,
+            DateUtils.getRelativeDateTimeString(context, time, 0, DateUtils.WEEK_IN_MILLIS, DateUtils.FORMAT_ABBREV_ALL)
+        )
+    }
 }
 
 private fun diagnosticsSummary(enabled: Boolean, storage: DiagnosticStorageState, context: Context): String {

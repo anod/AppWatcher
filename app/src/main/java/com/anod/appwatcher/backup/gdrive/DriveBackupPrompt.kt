@@ -27,15 +27,15 @@ internal enum class DriveBackupPause { Update, AccountMissing }
 internal sealed interface DriveBackupPrompt {
     data object Hidden : DriveBackupPrompt
 
-    /** Shows the current setting and proposes [account], when known, to resume backup. */
-    data class Paused(val pause: DriveBackupPause, val account: Account?, val lastBackup: Long, @StringRes val error: Int? = null) : DriveBackupPrompt
+    /** Asks to sign in again to resume backup, proposing [account] when known. */
+    data class Paused(val pause: DriveBackupPause, val account: Account?, @StringRes val error: Int? = null) : DriveBackupPrompt
 
     data class Connecting(val request: Int, val account: Account?) : DriveBackupPrompt
 
     data class BackingUp(val account: Account) : DriveBackupPrompt
 
     /** Backup is on for [account]; [error] tells why the first backup has not finished yet. */
-    data class Connected(val account: Account, val lastBackup: Long, @StringRes val error: Int? = null) : DriveBackupPrompt
+    data class Connected(val account: Account, @StringRes val error: Int? = null) : DriveBackupPrompt
 }
 
 internal sealed interface DriveBackupEvent {
@@ -99,9 +99,9 @@ internal class DriveBackupPromptViewModel(
     private fun paused(@StringRes error: Int? = null): DriveBackupPrompt = if (!isPaused) {
         DriveBackupPrompt.Hidden
     } else if (prefs.isDriveAccountUpdateRequired) {
-        DriveBackupPrompt.Paused(DriveBackupPause.Update, legacyAccount(), prefs.lastDriveSyncTime, error)
+        DriveBackupPrompt.Paused(DriveBackupPause.Update, legacyAccount(), error)
     } else {
-        DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, prefs.driveAccount, prefs.lastDriveSyncTime, error)
+        DriveBackupPrompt.Paused(DriveBackupPause.AccountMissing, prefs.driveAccount, error)
     }
 
     private fun connect(account: Account?) {
@@ -149,7 +149,7 @@ internal class DriveBackupPromptViewModel(
         viewModelScope.launch {
             viewState = try {
                 if (driveSyncProblems.runSync(session, sync)) {
-                    DriveBackupPrompt.Connected(account, prefs.lastDriveSyncTime)
+                    DriveBackupPrompt.Connected(account)
                 } else {
                     paused()
                 }
@@ -177,7 +177,7 @@ internal class DriveBackupPromptViewModel(
             !network.isNetworkAvailable -> R.string.check_connection
             else -> R.string.google_drive_sync_failed
         }
-        return DriveBackupPrompt.Connected(account, prefs.lastDriveSyncTime, message)
+        return DriveBackupPrompt.Connected(account, message)
     }
 
     private fun dismiss() {
