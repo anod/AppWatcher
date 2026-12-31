@@ -9,6 +9,7 @@ import com.anod.appwatcher.backup.createBackupModule
 import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticRecorder
+import com.anod.appwatcher.installed.PackageRemovedReceiver
 import com.anod.appwatcher.installed.createInstalledModule
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.SyncNotification
@@ -79,6 +80,8 @@ class AppWatcherApplication : Application(), AppLog.Listener, Configuration.Prov
         }
 
         SyncNotification(info.anodsplace.context.ApplicationContext(this), get()).createChannels()
+
+        PackageRemovedReceiver(get(), get(), get()).register(this)
     }
 
     override fun onLogException(tr: Throwable) {
