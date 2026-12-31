@@ -9,10 +9,12 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.utils.PackageChangedReceiver
 import com.anod.appwatcher.utils.PackageStateCache
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -45,13 +47,39 @@ class PackageRemovedReceiverTest {
             val change = async(start = CoroutineStart.UNDISPATCHED) { packageChanged.observer.first() }
 
             installPackage(context, packageName, versionCode = 2)
-            context.sendBroadcast(Intent(Intent.ACTION_PACKAGE_REPLACED, Uri.fromParts("package", packageName, null)))
+            context.sendBroadcast(packageIntent(Intent.ACTION_PACKAGE_REPLACED, packageName))
             shadowOf(Looper.getMainLooper()).idle()
 
             assertTrue(withTimeout(5_000) { change.await() }.startsWith("$packageName:"))
             assertEquals(2, packageStates.load(listOf(packageName)).getValue(packageName).packageInfo.versionCode)
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun replacingPackageAddedIsLeftToReplacedBroadcast() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val updatingPackageName = "updating.package.test"
+        val replacedPackageName = "replaced.package.test"
+        installPackage(context, updatingPackageName, versionCode = 2)
+        installPackage(context, replacedPackageName, versionCode = 2)
+        val packageChanged = PackageChangedReceiver()
+        // A single thread handles the broadcasts in the order they arrive.
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            PackageRemovedReceiver(PackageStateCache(context.packageManager), packageChanged, scope).register(context)
+            val change = async(start = CoroutineStart.UNDISPATCHED) { packageChanged.observer.first() }
+
+            context.sendBroadcast(packageIntent(Intent.ACTION_PACKAGE_ADDED, updatingPackageName).putExtra(Intent.EXTRA_REPLACING, true))
+            context.sendBroadcast(packageIntent(Intent.ACTION_PACKAGE_REPLACED, replacedPackageName))
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertTrue(withTimeout(5_000) { change.await() }.startsWith("$replacedPackageName:"))
+        } finally {
+            scope.cancel()
+            dispatcher.close()
         }
     }
 
@@ -84,6 +112,9 @@ class PackageRemovedReceiverTest {
             )
         )
     }
+
+    private fun packageIntent(action: String, packageName: String): Intent =
+        Intent(action, Uri.fromParts("package", packageName, null))
 
     private fun installPackage(context: Context, packageName: String, versionCode: Long) {
         shadowOf(context.packageManager).installPackage(

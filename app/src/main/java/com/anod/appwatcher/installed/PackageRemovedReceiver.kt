@@ -34,8 +34,13 @@ class PackageRemovedReceiver(
         val action = intent?.action ?: return
         val packageName = intent.data?.schemeSpecificPart ?: return
         when (action) {
+            Intent.ACTION_PACKAGE_ADDED -> {
+                // An update is followed by ACTION_PACKAGE_REPLACED, so refresh only once for it.
+                if (!intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                    handlePackageChange(packageName, requireStateChange = false)
+                }
+            }
             Intent.ACTION_PACKAGE_FULLY_REMOVED,
-            Intent.ACTION_PACKAGE_ADDED,
             Intent.ACTION_PACKAGE_REPLACED -> {
                 handlePackageChange(packageName, requireStateChange = false)
             }
