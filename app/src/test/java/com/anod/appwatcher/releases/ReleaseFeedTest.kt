@@ -200,7 +200,18 @@ class ReleaseFeedTest {
         }
         val mixed = parseRepositories("Owner/Project\nhttps://github.com/owner/project/releases.atom\nhttps://github.com.example.org/a/b")
         assertEquals(repo.id, mixed.repositories.single().id)
-        assertEquals(2, mixed.skipped)
+        assertEquals(
+            listOf(
+                SkippedImport("owner/project", "https://github.com/owner/project/releases.atom", mixed.repositories.single()),
+                SkippedImport("https://github.com.example.org/a/b", "https://github.com.example.org/a/b", null)
+            ),
+            mixed.skipped
+        )
+        val export = parseRepositories(
+            """{"apps":[{"name":"Project","url":"https://github.com/owner/project"},{"name":"Store","url":"https://f-droid.org/packages/x"},""" +
+                """{"name":"Copy","url":"https://github.com/Owner/Project"}]}"""
+        )
+        assertEquals(listOf("Store" to null, "Copy" to repo.id), export.skipped.map { it.name to it.duplicateOf?.id })
         assertTrue(parseRepositories("https://github.com/../repo\nhttps://github.com/user/../\n{invalid").repositories.isEmpty())
     }
 

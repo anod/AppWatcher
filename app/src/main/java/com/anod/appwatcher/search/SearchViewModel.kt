@@ -247,7 +247,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
         viewState = viewState.copy(input = SearchInput.Repositories(""), searchStatus = SearchStatus.Loading)
         searchJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { parseRepositories(input) }
-            if (result.repositories.size != 1 || result.skipped > 0 || ReleaseRepository.parse(input) == null) {
+            if (result.repositories.size != 1 || result.skipped.isNotEmpty() || ReleaseRepository.parse(input) == null) {
                 showRepositoryDialog(result.importPreview(context, database, fileName = null))
                 return@launch
             }

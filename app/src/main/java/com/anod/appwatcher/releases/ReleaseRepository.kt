@@ -87,13 +87,22 @@ internal class ReleaseRepository private constructor(val host: ReleaseHost, val 
 // Categories are keyed by repository id. Colors are keyed by category name.
 internal data class RepositoryImport(
     val repositories: List<ReleaseRepository>,
-    val skipped: Int,
+    val skipped: List<SkippedImport>,
     val title: String?,
     val categories: Map<String, List<String>>,
     val categoryColors: Map<String, Int>
 )
 
-private class ImportCandidate(val repository: ReleaseRepository, val categories: List<String>)
+// An entry that cannot be added: a repeat of a listed repository, or an unsupported source.
+internal data class SkippedImport(val name: String, val source: String, val duplicateOf: ReleaseRepository?)
+
+private sealed interface ImportEntry {
+    val name: String
+    val source: String
+
+    class Found(val repository: ReleaseRepository, val categories: List<String>, override val name: String, override val source: String) : ImportEntry
+    class Unsupported(override val name: String, override val source: String) : ImportEntry
+}
 
 // Recognize even malformed exports and links before they can reach Play search.
 internal fun isRepositoryInput(text: String): Boolean =
@@ -120,7 +129,7 @@ internal fun parseRepositories(input: String): RepositoryImport {
             }
         }
         categoryColors = obtainiumCategoryColors(root)
-        obtainiumRepositories(root)
+        obtainiumRepositories(root, text)
     } else {
         text.lines().filterNot { it.isBlank() }.flatMap { line ->
             val trimmed = line.trim()
@@ -133,22 +142,36 @@ internal fun parseRepositories(input: String): RepositoryImport {
                 val uri = Uri.parse(link)
                 val data = uri.getQueryParameter("url") ?: uri.path.orEmpty().removePrefix("/")
                 when (uri.host) {
-                    "add" -> listOf(ReleaseRepository.parse(data)?.let { ImportCandidate(it, emptyList()) })
-                    "app", "apps" -> obtainiumRepositories(parseJson(data))
-                    else -> listOf(null)
+                    "add" -> listOf(linkEntry(data))
+                    "app", "apps" -> obtainiumRepositories(parseJson(data), trimmed)
+                    else -> listOf(ImportEntry.Unsupported(trimmed, trimmed))
                 }
             } else {
-                listOf(ReleaseRepository.parse(link)?.let { ImportCandidate(it, emptyList()) })
+                listOf(linkEntry(link))
             }
         }
     }
-    val found = candidates.filterNotNull()
-    val repositories = found.map { it.repository }.distinctBy { it.id }
+    val found = candidates.filterIsInstance<ImportEntry.Found>()
+    val firstById = found.distinctBy { it.repository.id }.associateBy { it.repository.id }
+    val repositories = firstById.values.map { it.repository }
+    val skipped = candidates.mapNotNull { entry ->
+        when (entry) {
+            is ImportEntry.Unsupported -> SkippedImport(entry.name, entry.source, duplicateOf = null)
+            is ImportEntry.Found -> {
+                val first = firstById.getValue(entry.repository.id)
+                if (first === entry) null else SkippedImport(entry.name, entry.source, duplicateOf = first.repository)
+            }
+        }
+    }
     val categories = found.groupBy { it.repository.id }
         .mapValues { (_, same) -> same.flatMap { it.categories }.distinctBy { it.lowercase() } }
         .filterValues { it.isNotEmpty() }
-    return RepositoryImport(repositories, candidates.size - repositories.size, title, categories, categoryColors)
+    return RepositoryImport(repositories, skipped, title, categories, categoryColors)
 }
+
+private fun linkEntry(link: String): ImportEntry = ReleaseRepository.parse(link)
+    ?.let { ImportEntry.Found(it, emptyList(), it.name, link) }
+    ?: ImportEntry.Unsupported(link, link)
 
 private fun parseJson(text: String): JsonElement? = try {
     Json.parseToJsonElement(text)
@@ -156,18 +179,26 @@ private fun parseJson(text: String): JsonElement? = try {
     null
 }
 
-private fun obtainiumRepositories(root: JsonElement?): List<ImportCandidate?> {
+private fun obtainiumRepositories(root: JsonElement?, input: String): List<ImportEntry> {
     val apps = when (root) {
         is JsonArray -> root
         is JsonObject -> root["apps"] as? JsonArray ?: listOf(root)
-        else -> return listOf(null)
+        else -> return listOf(ImportEntry.Unsupported(input.take(MAX_SKIPPED_NAME), ""))
     }
     return apps.map { app ->
         val obj = app as? JsonObject
-        val url = (obj?.get("url") as? JsonPrimitive)?.content
-        url?.let(ReleaseRepository::parse)?.let { ImportCandidate(it, obtainiumCategories(obj["categories"])) }
+        val url = (obj?.get("url") as? JsonPrimitive)?.content.orEmpty()
+        val name = (obj?.get("name") as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) ?: url
+        val repository = ReleaseRepository.parse(url)
+        if (repository == null) {
+            ImportEntry.Unsupported(name.ifEmpty { app.toString().take(MAX_SKIPPED_NAME) }, url)
+        } else {
+            ImportEntry.Found(repository, obtainiumCategories(obj?.get("categories")), name, url)
+        }
     }
 }
+
+private const val MAX_SKIPPED_NAME = 80
 
 private fun obtainiumCategories(element: JsonElement?): List<String> =
     (element as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) }

@@ -13,6 +13,7 @@ import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.releases.ReleaseRepository
 import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.releases.RepositoryImport
+import com.anod.appwatcher.releases.SkippedImport
 import com.anod.appwatcher.releases.parseRepositories
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.utils.BaseFlowViewModel
@@ -43,6 +44,7 @@ sealed class RepositoryDialogState {
     data class Reading(val uri: String) : RepositoryDialogState()
     internal data class Review(
         val repositories: ImmutableList<ReleaseRepository>,
+        val skipped: ImmutableList<SkippedImport>,
         val watched: ImmutableSet<String>,
         val selected: PersistentSet<String>,
         val message: String,
@@ -71,9 +73,10 @@ internal suspend fun RepositoryImport.importPreview(context: Context, database: 
     val watched = database.apps().loadRowIds(ids).map { it.packageName }.toPersistentSet()
     return RepositoryDialogState.Review(
         repositories = repositories.toPersistentList(),
+        skipped = skipped.toPersistentList(),
         watched = watched,
         selected = persistentSetOf(),
-        message = if (skipped > 0) context.getString(R.string.release_import_preview, skipped) else "",
+        message = "",
         busy = false,
         tags = persistentListOf(),
         selectedTags = persistentSetOf(),

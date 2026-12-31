@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -243,6 +244,15 @@ private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: 
                         repo.id in state.selected -> AppItemSelection.Selected
                         else -> AppItemSelection.NotSelected
                     }
+                )
+            }
+            itemsIndexed(state.skipped, key = { index, _ -> "skipped:$index" }) { _, entry ->
+                SkippedImportItem(
+                    title = entry.name,
+                    source = entry.source,
+                    reason = entry.duplicateOf?.let { stringResource(R.string.release_import_duplicate, it.name) }
+                        ?: stringResource(R.string.release_import_unsupported),
+                    duplicate = entry.duplicateOf != null
                 )
             }
         }
