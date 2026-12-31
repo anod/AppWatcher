@@ -133,6 +133,10 @@ class Preferences(
             if (!value) remove(DRIVE_ACCOUNT_PROMPT_DISMISSED)
         }
 
+    /** Backup was switched on before the Drive sign-in update, so the backup account has to be confirmed again. */
+    internal val isDriveAccountUpdateRequired: Boolean
+        get() = isDriveAccountSignInRequired && !devicePreferences.contains(DRIVE_ACCOUNT_NAME)
+
     internal var isDriveAccountPromptDismissed: Boolean
         get() = devicePreferences.getBoolean(DRIVE_ACCOUNT_PROMPT_DISMISSED, false)
         set(value) = devicePreferences.edit { putBoolean(DRIVE_ACCOUNT_PROMPT_DISMISSED, value) }
@@ -410,7 +414,9 @@ class Preferences(
         private const val DRIVE_ACCOUNT_NAME = "drive_account_name"
         private const val DRIVE_ACCOUNT_GENERATION = "drive_account_generation"
         private const val DRIVE_ACCOUNT_SIGN_IN_REQUIRED = "drive_account_sign_in_required"
-        private const val DRIVE_ACCOUNT_PROMPT_DISMISSED = "drive_account_prompt_dismissed"
+
+        // Renamed with the main-screen sign-in prompt so a dismissal of the earlier 1.8.0 dialog does not hide it.
+        private const val DRIVE_ACCOUNT_PROMPT_DISMISSED = "drive_sign_in_prompt_dismissed"
         private const val INACCESSIBLE_ACCOUNT_NAME = "inaccessible_account_name"
         private const val ACCOUNT_NAME = "account_name"
         private const val ACCOUNT_TYPE = "account_type"

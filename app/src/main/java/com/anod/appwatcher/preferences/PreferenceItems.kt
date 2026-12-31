@@ -16,7 +16,7 @@ private val appVersion: String
 
 private fun renderDriveSyncTime(prefs: Preferences, context: Context): String {
     if (prefs.isDriveAccountSignInRequired) {
-        return context.getString(R.string.google_drive_account_required)
+        return context.getString(if (prefs.isDriveAccountUpdateRequired) R.string.google_drive_sign_in_again_summary else R.string.google_drive_account_required)
     }
     val time = prefs.lastDriveSyncTime
     return if (time == (-1).toLong()) {

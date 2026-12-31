@@ -67,6 +67,7 @@ class SettingsScreenDriveSyncTest : SettingsScreenTestBase() {
 
     @Test
     fun missingDriveAccountOffersAccountSelectionInsteadOfAnotherSync() {
+        prefs.driveAccount = Account("missing@example.invalid", "com.google")
         prefs.isDriveSyncEnabled = true
         prefs.isDriveAccountSignInRequired = true
         render()
@@ -77,6 +78,16 @@ class SettingsScreenDriveSyncTest : SettingsScreenTestBase() {
             .performClick()
 
         assertEquals(listOf<SettingsViewEvent>(SettingsViewEvent.GDriveSyncNow), events)
+    }
+
+    @Test
+    fun backupEnabledBeforeTheDriveSignInUpdateSaysTheAccountMustBeConfirmed() {
+        prefs.isDriveSyncEnabled = true
+        render()
+
+        row("drive-sync-now").assertIsEnabled()
+            .assert(hasText(context.getString(R.string.google_drive_choose_account)))
+            .assert(hasText(context.getString(R.string.google_drive_sign_in_again_summary)))
     }
 
     @Test

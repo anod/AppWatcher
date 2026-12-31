@@ -84,7 +84,7 @@ fun SettingsScreenScene(prefs: Preferences, navigateBack: () -> Unit, navigateTo
     }
     screenState.driveAccountRequest?.let { request ->
         key(request) {
-            DriveAccountPicker { result -> viewModel.handleEvent(SettingsViewEvent.GDriveAccountResult(request, result)) }
+            DriveAccountPicker(account = null) { result -> viewModel.handleEvent(SettingsViewEvent.GDriveAccountResult(request, result)) }
         }
     }
     var authorizationGeneration by rememberSaveable { mutableStateOf<Int?>(null) }

@@ -2,11 +2,13 @@ package com.anod.appwatcher.backup.gdrive
 
 import android.accounts.Account
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.PendingIntent
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.anod.appwatcher.AppWatcherActivity
+import com.anod.appwatcher.R
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
@@ -75,6 +77,19 @@ class DriveSyncProblemsTest {
         assertEquals(null, preferences.driveSyncProblem)
         assertTrue(preferences.isDriveAccountSignInRequired)
         assertEquals(null, problems.syncSession(TAG))
+    }
+
+    @Test
+    fun backupFromBeforeTheSignInUpdateAsksToSignInAgain() {
+        val notifications = TestNotificationManager()
+        val preferences = preferences(notifications).apply { driveAccount = null }
+        val problems = DriveSyncProblems(ApplicationContext(app), notifications, preferences)
+
+        assertEquals(null, problems.syncSession(TAG))
+
+        val notification = notifications.posted.single().second
+        assertEquals(app.getString(R.string.google_drive_sign_in_again_title), notification.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(app.getString(R.string.google_drive_sign_in_again_message), notification.extras.getString(Notification.EXTRA_TEXT))
     }
 
     @Test

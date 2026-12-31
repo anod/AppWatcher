@@ -205,7 +205,7 @@ private fun TagBadge(color: Color, count: Int, modifier: Modifier = Modifier) {
 private fun DrawerContentPreviewNoAccountPreview() {
     AppTheme {
         MainDrawer(
-            mainState = MainViewState(showDriveBackupPrompt = false),
+            mainState = MainViewState(),
             onMainEvent = { }
         )
     }
@@ -217,7 +217,6 @@ private fun DrawerContentPreviewWithAccountPreview() {
     AppTheme {
         MainDrawer(
             mainState = MainViewState(
-                showDriveBackupPrompt = false,
                 account = AuthAccount("very_long_email_address@example.com", "test", "", "", ""),
                 lastUpdate = System.currentTimeMillis() - TimeUnit.HOURS.toMillis(2),
                 tags = listOf(
@@ -244,7 +243,6 @@ private fun DrawerContentLightPrimaryContainerPreview() {
         ) {
             MainDrawer(
                 mainState = MainViewState(
-                    showDriveBackupPrompt = false,
                     account = AuthAccount("very_long_email_address@example.com", "test", "", "", ""),
                     lastUpdate = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5),
                     tags = listOf(
