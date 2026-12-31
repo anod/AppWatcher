@@ -129,7 +129,7 @@ class ReleaseFeedRefreshTest {
             val importing = async { ReleaseWatchList(db, feed).addAll(repos) { emptySet() } }
             feed.awaitBatch()
             feed.resume()
-            assertEquals(ReleaseWatchList.ImportResult(7, 1, setOf(repos.first().id)), importing.await())
+            assertEquals(ReleaseWatchList.ImportResult(7, 1, setOf(repos.first().id), emptyMap()), importing.await())
             assertEquals(4, feed.peak)
             assertEquals(8, feed.requests)
             assertEquals(8, db.apps().releaseFeedApps().size)

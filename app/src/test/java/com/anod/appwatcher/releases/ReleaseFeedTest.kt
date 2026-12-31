@@ -253,7 +253,7 @@ class ReleaseFeedTest {
 
         val result = harness.releaseWatchList.addAll(listOf(repo, added, failed)) { setOf(tagId) }
 
-        assertEquals(ReleaseWatchList.ImportResult(1, 1, setOf(failed.id)), result)
+        assertEquals(ReleaseWatchList.ImportResult(1, 1, setOf(failed.id), emptyMap()), result)
         assertEquals(listOf(added.id to tagId), db.appTags().load().map { it.appId to it.tagId })
     }
 
@@ -373,6 +373,10 @@ class ReleaseFeedTest {
         assertEquals(canonical.id, watchList.search(variant).appId)
         assertTrue(watchList.add(variant))
         assertFalse(watchList.add(variant))
+        assertEquals(
+            ReleaseWatchList.ImportResult(0, 1, emptySet(), mapOf(variant.id to canonical.id)),
+            watchList.addAll(listOf(variant)) { emptySet() }
+        )
         val looping = ReleaseWatchList(db) { throw ReleaseFeedMovedException(variant) }
         assertThrows(ReleaseFeedMovedException::class.java) { runBlocking { looping.search(canonical) } }
         assertEquals(null, db.apps().loadApp(variant.id))

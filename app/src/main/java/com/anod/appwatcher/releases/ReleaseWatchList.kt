@@ -24,7 +24,9 @@ import kotlinx.coroutines.withContext
 
 internal class ReleaseWatchList(private val database: AppsDatabase, private val feed: ReleaseFeed) {
     data class Batch(val checked: Int, val updates: List<UpdatedApp>, val failures: List<IOException>)
-    data class ImportResult(val added: Int, val duplicates: Int, val failed: Set<String>)
+
+    // Moved maps an imported repository id to the canonical id it was saved under.
+    data class ImportResult(val added: Int, val duplicates: Int, val failed: Set<String>, val moved: Map<String, String>)
 
     private sealed interface FeedResult {
         data class Loaded(val app: App, val releases: List<FeedRelease>) : FeedResult
@@ -32,8 +34,8 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
     }
 
     private sealed interface Addition {
-        data object Added : Addition
-        data object Duplicate : Addition
+        data class Added(val savedId: String) : Addition
+        data class Duplicate(val savedId: String) : Addition
         data class Failed(val id: String) : Addition
     }
 
@@ -63,10 +65,11 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
     }
 
-    suspend fun add(repository: ReleaseRepository): Boolean = add(repository) { emptySet() }
+    suspend fun add(repository: ReleaseRepository): Boolean = add(repository) { emptySet() } is Addition.Added
 
-    private suspend fun add(repository: ReleaseRepository, tagIds: suspend (ReleaseRepository) -> Set<Int>): Boolean = canonical(repository) { exact ->
-        add(exact.toApp(), { tagIds(repository) }) { feed.load(exact) }
+    private suspend fun add(repository: ReleaseRepository, tagIds: suspend (ReleaseRepository) -> Set<Int>): Addition = canonical(repository) { exact ->
+        val added = add(exact.toApp(), { tagIds(repository) }) { feed.load(exact) }
+        if (added) Addition.Added(exact.id) else Addition.Duplicate(exact.id)
     }
 
     // Save the canonical id so a case variant cannot add a duplicate. Retry only once.
@@ -80,17 +83,26 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
     suspend fun addAll(repositories: List<ReleaseRepository>, tagIds: suspend (ReleaseRepository) -> Set<Int>): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
             batch.mapConcurrent { repository ->
-                try {
-                    if (add(repository, tagIds)) Addition.Added else Addition.Duplicate
+                val result = try {
+                    add(repository, tagIds)
                 } catch (_: IOException) {
                     Addition.Failed(repository.id)
                 }
+                repository.id to result
             }
         }
         return ImportResult(
-            added = results.count { it == Addition.Added },
-            duplicates = results.count { it == Addition.Duplicate },
-            failed = results.filterIsInstance<Addition.Failed>().map { it.id }.toSet()
+            added = results.count { it.second is Addition.Added },
+            duplicates = results.count { it.second is Addition.Duplicate },
+            failed = results.mapNotNull { (it.second as? Addition.Failed)?.id }.toSet(),
+            moved = results.mapNotNull { (id, result) ->
+                val saved = when (result) {
+                    is Addition.Added -> result.savedId
+                    is Addition.Duplicate -> result.savedId
+                    is Addition.Failed -> id
+                }
+                if (saved == id) null else id to saved
+            }.toMap()
         )
     }
 

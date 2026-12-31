@@ -22,8 +22,10 @@ import java.io.IOException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.PersistentSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.collections.immutable.toPersistentMap
@@ -118,7 +120,7 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
     private val releaseWatchList: ReleaseWatchList by inject()
-    private var addedInSession: PersistentSet<String> = persistentSetOf()
+    private var aliases: PersistentMap<String, String> = persistentMapOf()
 
     init {
         viewState = initialState
@@ -228,7 +230,9 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
             database.apps().observePackagesList().distinctUntilChanged().collect { packages ->
                 val review = viewState as? RepositoryDialogState.Review ?: return@collect
                 val ids = review.repositories.map { it.id }.toSet()
-                val watched = packages.asSequence().map { it.packageName }.filter { it in ids }.toPersistentSet().addAll(addedInSession)
+                val saved = packages.asSequence().map { it.packageName }.toSet()
+                // A moved repository is saved under its canonical id.
+                val watched = ids.filter { it in saved || aliases[it] in saved }.toPersistentSet()
                 viewState = review.copy(watched = watched, selected = review.selected.removeAll(watched))
             }
         }
@@ -273,7 +277,7 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
             val selected = dialog.repositories.filter { it.id in dialog.selected }
             fun categories(repository: ReleaseRepository) =
                 dialog.categories[repository.id].orEmpty().filter { it.lowercase() in dialog.selectedCategories }
-            val (added, duplicates, failed) = releaseWatchList.addAll(selected) { repository ->
+            val (added, duplicates, failed, moved) = releaseWatchList.addAll(selected) { repository ->
                 val names = categories(repository)
                 val categoryTags = if (names.isEmpty()) {
                     emptyMap()
@@ -285,8 +289,7 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
                 }
                 dialog.selectedTags + names.mapNotNull { categoryTags[it.lowercase()] }
             }
-            // A moved repository is saved under its canonical id; keep the imported id marked as watched.
-            addedInSession = addedInSession.addAll(dialog.selected - failed)
+            aliases = aliases.putAll(moved)
             val message = when {
                 dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.release_add_failed)
                 added == 0 && failed.isEmpty() -> context.getString(R.string.app_already_added)
