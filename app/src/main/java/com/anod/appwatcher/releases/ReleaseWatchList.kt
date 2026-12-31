@@ -59,14 +59,14 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         return loadFeed(app).also { lastSearch = FeedResult.Loaded(app, it) }
     }
 
-    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0), emptySet()) { rewatch ->
+    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0), { emptySet() }) { rewatch ->
         if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
     }
 
-    suspend fun add(repository: ReleaseRepository): Boolean = add(repository, emptySet())
+    suspend fun add(repository: ReleaseRepository): Boolean = add(repository) { emptySet() }
 
-    private suspend fun add(repository: ReleaseRepository, tagIds: Set<Int>): Boolean = canonical(repository) { exact ->
-        add(exact.toApp(), tagIds) { feed.load(exact) }
+    private suspend fun add(repository: ReleaseRepository, tagIds: suspend (ReleaseRepository) -> Set<Int>): Boolean = canonical(repository) { exact ->
+        add(exact.toApp(), { tagIds(repository) }) { feed.load(exact) }
     }
 
     // Save the canonical id so a case variant cannot add a duplicate. Retry only once.
@@ -76,11 +76,12 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         action(e.repository)
     }
 
-    suspend fun addAll(repositories: List<ReleaseRepository>, tagIds: (ReleaseRepository) -> Set<Int>): ImportResult {
+    // Tag ids are resolved inside the add transaction, so tags created there are kept only with the added app.
+    suspend fun addAll(repositories: List<ReleaseRepository>, tagIds: suspend (ReleaseRepository) -> Set<Int>): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
             batch.mapConcurrent { repository ->
                 try {
-                    if (add(repository, tagIds(repository))) Addition.Added else Addition.Duplicate
+                    if (add(repository, tagIds)) Addition.Added else Addition.Duplicate
                 } catch (_: IOException) {
                     Addition.Failed(repository.id)
                 }
@@ -93,7 +94,7 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         )
     }
 
-    private suspend fun add(app: App, tagIds: Set<Int>, load: suspend (rewatch: Boolean) -> List<FeedRelease>): Boolean {
+    private suspend fun add(app: App, tagIds: suspend () -> Set<Int>, load: suspend (rewatch: Boolean) -> List<FeedRelease>): Boolean {
         val existing = database.apps().loadApp(app.appId)
         if (existing != null && existing.status != App.STATUS_DELETED) return false
         val releases = load(existing != null)
@@ -103,8 +104,9 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
             check(rowId > 0)
             database.changelog().deleteForApp(app.appId)
             save(app.copy(rowId = rowId), releases, initial = true, noNewDetails = false)
-            if (tagIds.isNotEmpty()) {
-                for (tagId in database.tags().loadIds().filter { it in tagIds }) {
+            val ids = tagIds()
+            if (ids.isNotEmpty()) {
+                for (tagId in database.tags().loadIds().filter { it in ids }) {
                     check(AppTagsTable.Queries.insert(tagId, app.appId, database) > 0)
                 }
             }

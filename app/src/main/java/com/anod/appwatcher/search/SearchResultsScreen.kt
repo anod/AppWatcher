@@ -114,6 +114,7 @@ fun SearchResultsScreenScene(
         viewModel.handleEvent(SearchViewEvent.OnResume)
     }
     val theme by prefs.selectedThemeFlow.collectAsState()
+    val appIconLoader = remember { KoinJavaComponent.getKoin().get<AppIconLoader>() }
     AppTheme(
         theme = theme,
         transparentSystemUi = true
@@ -145,6 +146,7 @@ fun SearchResultsScreenScene(
                     initialState = status.state,
                     generation = status.generation,
                     viewModelStoreOwner = viewModel.repositoryImportOwner,
+                    appIconLoader = appIconLoader,
                     onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissRepositories) },
                     onSearch = { viewModel.handleEvent(SearchViewEvent.SearchRepositories(it)) },
                     onOpenRepository = { navigateTo(SceneNavKey.AppDetails(it)) },

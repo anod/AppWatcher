@@ -61,6 +61,9 @@ sealed class RepositoryDialogState {
     ) : RepositoryDialogState() {
         val allSelected: Boolean get() = selected.size == repositories.size - watched.size
         val categoryNames: List<String> get() = categories.values.flatten().distinctBy { it.lowercase() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
+
+        // Checked categories that apply to at least one selected repository.
+        val appliedCategoryCount: Int get() = selected.flatMap { categories[it].orEmpty() }.map { it.lowercase() }.filter { it in selectedCategories }.distinct().size
     }
 }
 
@@ -115,6 +118,7 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
     private val context: Context by inject()
     private val database: AppsDatabase by inject()
     private val releaseWatchList: ReleaseWatchList by inject()
+    private var addedInSession: PersistentSet<String> = persistentSetOf()
 
     init {
         viewState = initialState
@@ -224,7 +228,7 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
             database.apps().observePackagesList().distinctUntilChanged().collect { packages ->
                 val review = viewState as? RepositoryDialogState.Review ?: return@collect
                 val ids = review.repositories.map { it.id }.toSet()
-                val watched = packages.asSequence().map { it.packageName }.filter { it in ids }.toPersistentSet()
+                val watched = packages.asSequence().map { it.packageName }.filter { it in ids }.toPersistentSet().addAll(addedInSession)
                 viewState = review.copy(watched = watched, selected = review.selected.removeAll(watched))
             }
         }
@@ -269,18 +273,20 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
             val selected = dialog.repositories.filter { it.id in dialog.selected }
             fun categories(repository: ReleaseRepository) =
                 dialog.categories[repository.id].orEmpty().filter { it.lowercase() in dialog.selectedCategories }
-            val names = selected.flatMap(::categories).distinctBy { it.lowercase() }
-            val categoryTags = if (names.isEmpty()) {
-                emptyMap()
-            } else {
-                TagsTable.Queries.findOrCreate(
-                    names.map { Tag(0, it, dialog.categoryColors[it] ?: Tag.DEFAULT_COLOR, Tag.STATUS_NORMAL) },
-                    database
-                )
-            }
             val (added, duplicates, failed) = releaseWatchList.addAll(selected) { repository ->
-                dialog.selectedTags + categories(repository).mapNotNull { categoryTags[it.lowercase()] }
+                val names = categories(repository)
+                val categoryTags = if (names.isEmpty()) {
+                    emptyMap()
+                } else {
+                    TagsTable.Queries.findOrCreate(
+                        names.map { Tag(0, it, dialog.categoryColors[it] ?: Tag.DEFAULT_COLOR, Tag.STATUS_NORMAL) },
+                        database
+                    )
+                }
+                dialog.selectedTags + names.mapNotNull { categoryTags[it.lowercase()] }
             }
+            // A moved repository is saved under its canonical id; keep the imported id marked as watched.
+            addedInSession = addedInSession.addAll(dialog.selected - failed)
             val message = when {
                 dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.release_add_failed)
                 added == 0 && failed.isEmpty() -> context.getString(R.string.app_already_added)

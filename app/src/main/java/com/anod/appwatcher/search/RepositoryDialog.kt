@@ -60,6 +60,7 @@ import com.anod.appwatcher.R
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.releases.toApp
+import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
 import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
 import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
@@ -72,6 +73,7 @@ internal fun RepositoryDialog(
     initialState: RepositoryDialogState,
     generation: Int,
     viewModelStoreOwner: ViewModelStoreOwner,
+    appIconLoader: AppIconLoader,
     onDismiss: () -> Unit,
     onSearch: (String) -> Unit,
     onOpenRepository: (App) -> Unit,
@@ -98,7 +100,7 @@ internal fun RepositoryDialog(
         }
     }
     when (val current = state) {
-        is RepositoryDialogState.Review -> RepositorySelection(current, onDismiss, viewModel::handleEvent)
+        is RepositoryDialogState.Review -> RepositorySelection(current, appIconLoader, onDismiss, viewModel::handleEvent)
         else -> {
             searchContent()
             RepositoryDialogContent(current, onDismiss, onSearch, viewModel::handleEvent)
@@ -150,7 +152,12 @@ private fun RepositoryDialogContent(state: RepositoryDialogState, onDismiss: () 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: () -> Unit, onEvent: (RepositoryDialogEvent) -> Unit) {
+private fun RepositorySelection(
+    state: RepositoryDialogState.Review,
+    appIconLoader: AppIconLoader,
+    onDismiss: () -> Unit,
+    onEvent: (RepositoryDialogEvent) -> Unit
+) {
     val canAdd = !state.busy && state.selected.isNotEmpty()
     val onBack = {
         if (state.selectionMode && !state.busy) onEvent(RepositoryDialogEvent.SelectionMode(false)) else onDismiss()
@@ -215,7 +222,7 @@ private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: 
                             onClick = { onEvent(RepositoryDialogEvent.ShowTags(true)) },
                             enabled = canAdd && (state.tags.isNotEmpty() || state.categories.isNotEmpty())
                         ) {
-                            val count = state.selectedTags.size + state.selectedCategories.size
+                            val count = state.selectedTags.size + state.appliedCategoryCount
                             Text(if (count == 0) stringResource(R.string.tags) else stringResource(R.string.release_import_tags_count, count))
                         }
                         Button(onClick = { onEvent(RepositoryDialogEvent.Add) }, enabled = canAdd) {
@@ -243,7 +250,8 @@ private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: 
                         watched -> AppItemSelection.Disabled
                         repo.id in state.selected -> AppItemSelection.Selected
                         else -> AppItemSelection.NotSelected
-                    }
+                    },
+                    appIconLoader = appIconLoader
                 )
             }
             itemsIndexed(state.skipped, key = { index, _ -> "skipped:$index" }) { _, entry ->
@@ -263,10 +271,11 @@ private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: 
             onDismissRequest = close,
             title = { Text(stringResource(R.string.tags)) },
             text = {
-                // Categories apply only to repositories in that category; they reuse a tag with the same name.
+                // Categories apply only to repositories in that category; they reuse the first tag with the same name.
                 val categories = state.categoryNames.associateBy { it.lowercase() }
+                val categoryTagIds = state.tags.distinctBy { it.name.lowercase() }.filter { it.name.lowercase() in categories }.map { it.id }.toSet()
                 val existing = state.tags.map { tag ->
-                    val category = tag.name.lowercase().takeIf { it in categories }
+                    val category = tag.name.lowercase().takeIf { tag.id in categoryTagIds }
                     CheckBoxItem(
                         key = if (category != null) "c:$category" else "t:${tag.id}",
                         checked = if (category != null) category in state.selectedCategories else tag.id in state.selectedTags,

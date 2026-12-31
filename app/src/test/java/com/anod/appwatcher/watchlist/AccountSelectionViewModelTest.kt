@@ -708,7 +708,8 @@ class AccountSelectionViewModelTest {
     fun importAddsObtainiumCategoriesAsMatchingOrNewTagsOnlyWhenEnabled() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val import = parseRepositories(
-            """{"apps":[{"url":"https://github.com/owner/a","categories":["media","Dev"]},{"url":"https://github.com/owner/b","categories":["Dev"]}],
+            """{"apps":[{"url":"https://github.com/owner/a","categories":["media","Dev"]},{"url":"https://github.com/owner/b","categories":["Dev"]},
+               {"url":"https://github.com/missing/repo","categories":["Lost"]}],
                "settings":{"categories":"{\"Dev\":4294940672}"}}"""
         )
         val media = database.tags().insert("Media", 1).toInt()
@@ -725,14 +726,22 @@ class AccountSelectionViewModelTest {
             review
         }
         try {
-            assertEquals(setOf("media", "dev"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+            assertEquals(setOf("media", "dev", "lost"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:missing/repo"))
+            assertEquals(1, (dialog.viewState as RepositoryDialogState.Review).appliedCategoryCount)
+            dialog.handleEvent(RepositoryDialogEvent.Add)
+            awaitReview { !it.busy && it.message.isNotEmpty() }
+            assertTrue(database.tags().load().none { it.name == "Lost" })
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:missing/repo"))
+
             dialog.handleEvent(RepositoryDialogEvent.Toggle("github:owner/a"))
             dialog.handleEvent(RepositoryDialogEvent.ToggleCategory("Media"))
             dialog.handleEvent(RepositoryDialogEvent.ToggleCategory("Dev"))
+            assertEquals(0, (dialog.viewState as RepositoryDialogState.Review).appliedCategoryCount)
             dialog.handleEvent(RepositoryDialogEvent.Add)
             awaitReview { !it.busy && "github:owner/a" in it.watched }
             assertTrue(database.appTags().load().isEmpty())
-            assertEquals(setOf("media", "dev"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+            assertEquals(setOf("media", "dev", "lost"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
 
             dialog.handleEvent(RepositoryDialogEvent.Toggle("github:owner/b"))
             dialog.handleEvent(RepositoryDialogEvent.Add)
