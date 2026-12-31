@@ -204,6 +204,19 @@ class DriveBackupPromptViewModelTest {
     }
 
     @Test
+    fun rememberedAccountMissingFromTheDeviceIsNotProposedAgain() {
+        start()
+        send(DriveBackupEvent.Check)
+
+        connect(legacy, DriveSignInResult.Failed(CommonStatusCodes.INVALID_ACCOUNT))
+
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, account = null, error = R.string.no_gdrive_account), prompt)
+        start()
+        send(DriveBackupEvent.Check)
+        assertEquals(DriveBackupPrompt.Paused(DriveBackupPause.Update, account = null, error = null), prompt)
+    }
+
+    @Test
     fun cancelledSignInIgnoresItsLateResult() {
         start()
         send(DriveBackupEvent.Check)

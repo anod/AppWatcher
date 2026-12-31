@@ -14,6 +14,7 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.common.api.CommonStatusCodes
 import info.anodsplace.applog.AppLog
 import info.anodsplace.framework.net.NetworkConnectivity
 import kotlinx.coroutines.CancellationException
@@ -133,7 +134,8 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
     }
 
     private fun onAccountResult(request: Int, result: DriveSignInResult) {
-        if ((viewState as? DriveBackupPrompt.Connecting)?.request != request) return
+        val connecting = viewState as? DriveBackupPrompt.Connecting
+        if (connecting?.request != request) return
         updateRequest(null, null)
         viewState = when (result) {
             is DriveSignInResult.Connected -> if (driveSyncProblems.accountSelected(request, result.account)) {
@@ -147,6 +149,10 @@ internal class DriveBackupPromptViewModel(private val savedState: SavedStateHand
             }
             is DriveSignInResult.Failed -> {
                 AppLog.w("Google Drive sign-in failed: status=${result.code}", TAG)
+                // The remembered account is not on this device, so ask to choose one instead of proposing it again.
+                if (result.code == CommonStatusCodes.INVALID_ACCOUNT && connecting.account == legacyDriveAccount(context)) {
+                    clearLegacyDriveAccount(context)
+                }
                 paused(result.message)
             }
             DriveSignInResult.Canceled -> paused(null)
