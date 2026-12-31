@@ -126,10 +126,10 @@ class ReleaseFeedRefreshTest {
             val repos = (1..9).map { requireNotNull(ReleaseRepository.parse("owner/repo$it")) }
             ReleaseWatchList(db) { emptyList() }.add(repos.last())
             val feed = PausedFeed(unavailableId = repos.first().id)
-            val importing = async { ReleaseWatchList(db, feed).addAll(repos) }
+            val importing = async { ReleaseWatchList(db, feed).addAll(repos) { emptySet() } }
             feed.awaitBatch()
             feed.resume()
-            assertEquals(ReleaseWatchList.ImportResult(7, 1, setOf(repos.first().id)), importing.await())
+            assertEquals(ReleaseWatchList.ImportResult(7, 1, setOf(repos.first().id), emptyMap()), importing.await())
             assertEquals(4, feed.peak)
             assertEquals(8, feed.requests)
             assertEquals(8, db.apps().releaseFeedApps().size)

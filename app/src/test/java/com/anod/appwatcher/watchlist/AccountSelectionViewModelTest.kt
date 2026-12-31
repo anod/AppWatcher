@@ -40,17 +40,17 @@ import com.anod.appwatcher.details.ChangelogLoadState
 import com.anod.appwatcher.details.DetailsEvent
 import com.anod.appwatcher.details.DetailsViewModel
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
+import com.anod.appwatcher.history.HistoryListViewModel
+import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.releases.FeedRelease
 import com.anod.appwatcher.releases.ReleaseRepository
 import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.releases.parseRepositories
-import com.anod.appwatcher.history.HistoryListViewModel
-import com.anod.appwatcher.preferences.Preferences
-import com.anod.appwatcher.preferences.TestNotificationManager
+import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.RepositoryDialogEvent
 import com.anod.appwatcher.search.RepositoryDialogState
 import com.anod.appwatcher.search.RepositoryDialogViewModel
-import com.anod.appwatcher.search.ListItem
 import com.anod.appwatcher.search.SearchInput
 import com.anod.appwatcher.search.SearchNotificationPermission
 import com.anod.appwatcher.search.SearchStatus
@@ -647,11 +647,12 @@ class AccountSelectionViewModelTest {
         WorkManagerTestInitHelper.initializeTestWorkManager(context)
         preferences.account = null
         preferences.updatesFrequency = 3600
-        val preview = parseRepositories("Owner/A\nOwner/B\nOwner/C\nOwner/D\nSlow/Feed").importPreview(context, database)
+        val preview = parseRepositories("Owner/A\nOwner/B\nOwner/C\nOwner/D\nSlow/Feed").importPreview(context, database, fileName = null)
         val dialog = RepositoryDialogViewModel(preview)
         val store = ViewModelStore()
         store.put("import", dialog)
         try {
+            dialog.handleEvent(RepositoryDialogEvent.SelectAll(true))
             dialog.handleEvent(RepositoryDialogEvent.Add)
             withTimeout(5_000) {
                 while (database.apps().releaseFeedApps().size < 4) {
@@ -664,6 +665,95 @@ class AccountSelectionViewModelTest {
         }
         assertEquals(4, database.apps().releaseFeedApps().size)
         assertEquals(1, WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncScheduler.TAG).get().size)
+    }
+
+    @Test
+    fun importSelectionDropsRepositoriesWatchedElsewhereAndForgetsTagsOnExit() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val import = parseRepositories("Owner/A\nOwner/B")
+        val dialog = RepositoryDialogViewModel(import.importPreview(context, database, fileName = null))
+        val store = ViewModelStore()
+        store.put("import", dialog)
+        val tagId = database.tags().insert("Imported", 0).toInt()
+        suspend fun awaitReview(predicate: (RepositoryDialogState.Review) -> Boolean): RepositoryDialogState.Review = withTimeout(5_000) {
+            var review = dialog.viewState as RepositoryDialogState.Review
+            while (!predicate(review)) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+                review = dialog.viewState as RepositoryDialogState.Review
+            }
+            review
+        }
+        try {
+            dialog.handleEvent(RepositoryDialogEvent.SelectAll(true))
+            awaitReview { review -> review.tags.any { it.id == tagId } }
+            dialog.handleEvent(RepositoryDialogEvent.ToggleTag(tagId))
+            assertEquals(setOf(tagId), (dialog.viewState as RepositoryDialogState.Review).selectedTags)
+
+            val watched = import.repositories.first()
+            assertTrue(ReleaseWatchList(database) { emptyList() }.add(watched))
+            val review = awaitReview { watched.id in it.watched }
+            assertEquals(setOf(import.repositories.last().id), review.selected)
+
+            dialog.handleEvent(RepositoryDialogEvent.SelectionMode(false))
+            val exited = dialog.viewState as RepositoryDialogState.Review
+            assertTrue(exited.selected.isEmpty())
+            assertTrue(exited.selectedTags.isEmpty())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun importAddsObtainiumCategoriesAsMatchingOrNewTagsOnlyWhenEnabled() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val import = parseRepositories(
+            """{"apps":[{"url":"https://github.com/owner/a","categories":["media","Dev"]},{"url":"https://github.com/owner/b","categories":["Dev"]},
+               {"url":"https://github.com/missing/repo","categories":["Lost"]}],
+               "settings":{"categories":"{\"Dev\":4294940672}"}}"""
+        )
+        val media = database.tags().insert("Media", 1).toInt()
+        val dialog = RepositoryDialogViewModel(import.importPreview(context, database, fileName = null))
+        val store = ViewModelStore()
+        store.put("import", dialog)
+        suspend fun awaitReview(predicate: (RepositoryDialogState.Review) -> Boolean): RepositoryDialogState.Review = withTimeout(5_000) {
+            var review = dialog.viewState as RepositoryDialogState.Review
+            while (!predicate(review)) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+                review = dialog.viewState as RepositoryDialogState.Review
+            }
+            review
+        }
+        try {
+            assertEquals(setOf("media", "dev", "lost"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:missing/repo"))
+            assertEquals(1, (dialog.viewState as RepositoryDialogState.Review).appliedCategoryCount)
+            dialog.handleEvent(RepositoryDialogEvent.Add)
+            awaitReview { !it.busy && it.message.isNotEmpty() }
+            assertTrue(database.tags().load().none { it.name == "Lost" })
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:missing/repo"))
+
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:owner/a"))
+            dialog.handleEvent(RepositoryDialogEvent.ToggleCategory("Media"))
+            dialog.handleEvent(RepositoryDialogEvent.ToggleCategory("Dev"))
+            assertEquals(0, (dialog.viewState as RepositoryDialogState.Review).appliedCategoryCount)
+            dialog.handleEvent(RepositoryDialogEvent.Add)
+            awaitReview { !it.busy && "github:owner/a" in it.watched }
+            assertTrue(database.appTags().load().isEmpty())
+            assertEquals(setOf("media", "dev", "lost"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:owner/b"))
+            dialog.handleEvent(RepositoryDialogEvent.Add)
+            awaitReview { !it.busy && "github:owner/b" in it.watched }
+            val dev = database.tags().load().single { it.name == "Dev" }
+            assertEquals(0xFFFF9800.toInt(), dev.color)
+            assertEquals(listOf("Dev", "Media"), database.tags().load().map { it.name })
+            assertEquals(listOf("github:owner/b" to dev.id), database.appTags().load().map { it.appId to it.tagId })
+            assertTrue(database.appTags().load().none { it.tagId == media })
+        } finally {
+            store.clear()
+        }
     }
 
     @Test
@@ -725,7 +815,7 @@ class AccountSelectionViewModelTest {
         search.handleEvent(SearchViewEvent.OpenRepositories)
         assertTrue(tokenProvider.firstInterrupted.await(2, TimeUnit.SECONDS))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(SearchStatus.RepositoryDialog(RepositoryDialogState.Entry("", "")), search.viewState.searchStatus)
+        assertEquals(RepositoryDialogState.Entry("", ""), (search.viewState.searchStatus as SearchStatus.RepositoryDialog).state)
         search.handleEvent(SearchViewEvent.DismissRepositories)
         assertEquals("example app", search.viewState.searchQuery)
     }
@@ -779,6 +869,15 @@ class AccountSelectionViewModelTest {
         assertEquals(RepositoryDialogState.Entry("", context.getString(R.string.release_invalid)), dialog.state)
         assertEquals("", search.viewState.searchQuery)
         assertTrue(tokenProvider.requestedAccounts.isEmpty())
+
+        search.handleEvent(SearchViewEvent.OnSearchEnter("""{"apps":[{"url":"unsupported"}]}"""))
+        withTimeout(5_000) {
+            while ((search.viewState.searchStatus as? SearchStatus.RepositoryDialog)?.generation in setOf(null, dialog.generation)) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+            }
+        }
+        assertEquals(dialog.state, (search.viewState.searchStatus as SearchStatus.RepositoryDialog).state)
     }
 
     @Test

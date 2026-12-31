@@ -30,9 +30,9 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.Schedule
 import com.anod.appwatcher.database.entities.preserveCachedMetadata
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.releases.ReleaseFeedHttpException
 import com.anod.appwatcher.releases.ReleaseWatchList
-import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.PackageState
 import com.anod.appwatcher.utils.PackageStateCache
 import com.anod.appwatcher.utils.compareLettersAndDigits

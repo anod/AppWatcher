@@ -18,12 +18,12 @@ import com.anod.appwatcher.accounts.AuthTokenBlocking
 import com.anod.appwatcher.accounts.DeviceRegistration
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
-import com.anod.appwatcher.releases.ReleaseRepository
-import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.model.Filters
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
 import com.anod.appwatcher.preferences.insertWatchedApp
+import com.anod.appwatcher.releases.ReleaseRepository
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.sync.SyncScheduler
 import info.anodsplace.framework.net.NetworkConnectivity
 import java.util.concurrent.CopyOnWriteArrayList

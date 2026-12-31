@@ -7,9 +7,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
+import com.anod.appwatcher.database.TagsTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.Schedule
+import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.database.entities.cleanChangeHtml
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.webUrl
@@ -198,22 +200,88 @@ class ReleaseFeedTest {
         }
         val mixed = parseRepositories("Owner/Project\nhttps://github.com/owner/project/releases.atom\nhttps://github.com.example.org/a/b")
         assertEquals(repo.id, mixed.repositories.single().id)
-        assertEquals(2, mixed.skipped)
+        assertEquals(
+            listOf(
+                SkippedImport("owner/project", "https://github.com/owner/project/releases.atom", mixed.repositories.single()),
+                SkippedImport("https://github.com.example.org/a/b", "https://github.com.example.org/a/b", null)
+            ),
+            mixed.skipped
+        )
+        val export = parseRepositories(
+            """{"apps":[{"name":"Project","url":"https://github.com/owner/project"},{"name":"Store","url":"https://f-droid.org/packages/x"},""" +
+                """{"name":"Copy","url":"https://github.com/Owner/Project"}]}"""
+        )
+        assertEquals(listOf("Store" to null, "Copy" to repo.id), export.skipped.map { it.name to it.duplicateOf?.id })
         assertTrue(parseRepositories("https://github.com/../repo\nhttps://github.com/user/../\n{invalid").repositories.isEmpty())
     }
 
     @Test
-    fun obtainiumPreviewSelectsOnlyNewOrRemovedRepositories() = runBlocking {
+    fun obtainiumPreviewStartsUnselectedAndDistinguishesWatchedRepositories() = runBlocking {
         assertTrue(harness.releaseWatchList.add(repo))
         val input = parseRepositories("""{"schemaVersion":2,"apps":[{"url":"https://github.com/owner/project"},{"url":"https://github.com/New/Repo"}]}""")
         val context = ApplicationProvider.getApplicationContext<Application>()
-        val preview = input.importPreview(context, db) as RepositoryDialogState.Review
+        val preview = input.importPreview(context, db, fileName = null) as RepositoryDialogState.Review
         assertEquals(setOf(repo.id), preview.watched)
-        assertEquals(setOf("github:new/repo"), preview.selected)
+        assertTrue(preview.selected.isEmpty())
         assertTrue(preview.message.isEmpty())
         db.apps().updateStatus(requireNotNull(db.apps().loadApp(repo.id)).rowId, App.STATUS_DELETED)
-        val removed = input.importPreview(context, db) as RepositoryDialogState.Review
-        assertEquals(setOf(repo.id, "github:new/repo"), removed.selected)
+        val removed = input.importPreview(context, db, fileName = null) as RepositoryDialogState.Review
+        assertTrue(removed.watched.isEmpty())
+        assertTrue(removed.selected.isEmpty())
+    }
+
+    @Test
+    fun obtainiumPreviewTitleUsesExportTitleThenFileName() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val apps = """"apps":[{"url":"https://github.com/owner/project"}]"""
+        val titled = parseRepositories("""{"title":" My apps ",$apps}""").importPreview(context, db, "export.json") as RepositoryDialogState.Review
+        assertEquals("My apps", titled.title)
+        val untitled = parseRepositories("{$apps}").importPreview(context, db, "export.json") as RepositoryDialogState.Review
+        assertEquals("", untitled.title)
+        assertEquals("export.json", untitled.fileName)
+        val blankTitle = parseRepositories("""{"title":" ","name":"Named",$apps}""").importPreview(context, db, "export.json") as RepositoryDialogState.Review
+        assertEquals("Named", blankTitle.title)
+    }
+
+    @Test
+    fun bulkImportOnlyTagsRepositoriesSuccessfullyAddedByTheBatch() = runBlocking {
+        val added = requireNotNull(ReleaseRepository.parse("owner/new"))
+        val failed = requireNotNull(ReleaseRepository.parse("owner/failure"))
+        assertTrue(harness.releaseWatchList.add(repo))
+        errors[failed.id] = IOException("Unavailable")
+        val tagId = db.tags().insert("Imported", 0).toInt()
+
+        val result = harness.releaseWatchList.addAll(listOf(repo, added, failed)) { setOf(tagId) }
+
+        assertEquals(ReleaseWatchList.ImportResult(1, 1, setOf(failed.id), emptyMap()), result)
+        assertEquals(listOf(added.id to tagId), db.appTags().load().map { it.appId to it.tagId })
+    }
+
+    @Test
+    fun obtainiumCategoriesParseWithColorsAndMapToMatchingOrNewTags() = runBlocking {
+        val input = parseRepositories(
+            """{"apps":[
+                {"url":"https://github.com/owner/project","categories":["Social"," tools "]},
+                {"url":"https://github.com/owner/new","categories":["Tools","Media"]},
+                {"url":"https://github.com/owner/plain"}
+            ],"settings":{"categories":"{\"Media\":4294198070,\"Social\":4280391411}"}}"""
+        )
+        assertEquals(mapOf(repo.id to listOf("Social", "tools"), "github:owner/new" to listOf("Tools", "Media")), input.categories)
+        assertEquals(0xFFF44336.toInt(), input.categoryColors["Media"])
+
+        val existing = db.tags().insert("TOOLS", 1).toInt()
+        val ids = TagsTable.Queries.findOrCreate(listOf(Tag(0, "tools", 2, Tag.STATUS_NORMAL), Tag(0, "Media", 3, Tag.STATUS_NORMAL)), db)
+        assertEquals(existing, ids["tools"])
+        assertEquals(listOf("Media" to 3, "TOOLS" to 1), db.tags().load().map { it.name to it.color })
+
+        val added = harness.releaseWatchList.addAll(input.repositories.take(2)) { repository ->
+            input.categories[repository.id].orEmpty().mapNotNull { ids[it.lowercase()] }.toSet()
+        }
+        assertEquals(2, added.added)
+        assertEquals(
+            setOf(repo.id to existing, "github:owner/new" to existing, "github:owner/new" to ids.getValue("media")),
+            db.appTags().load().map { it.appId to it.tagId }.toSet()
+        )
     }
 
     @Test
@@ -305,6 +373,10 @@ class ReleaseFeedTest {
         assertEquals(canonical.id, watchList.search(variant).appId)
         assertTrue(watchList.add(variant))
         assertFalse(watchList.add(variant))
+        assertEquals(
+            ReleaseWatchList.ImportResult(0, 1, emptySet(), mapOf(variant.id to canonical.id)),
+            watchList.addAll(listOf(variant)) { emptySet() }
+        )
         val looping = ReleaseWatchList(db) { throw ReleaseFeedMovedException(variant) }
         assertThrows(ReleaseFeedMovedException::class.java) { runBlocking { looping.search(canonical) } }
         assertEquals(null, db.apps().loadApp(variant.id))

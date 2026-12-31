@@ -2,6 +2,7 @@ package com.anod.appwatcher.releases
 
 import androidx.room.withTransaction
 import com.anod.appwatcher.database.AppListTable
+import com.anod.appwatcher.database.AppTagsTable
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.contentValues
 import com.anod.appwatcher.database.entities.App
@@ -23,7 +24,9 @@ import kotlinx.coroutines.withContext
 
 internal class ReleaseWatchList(private val database: AppsDatabase, private val feed: ReleaseFeed) {
     data class Batch(val checked: Int, val updates: List<UpdatedApp>, val failures: List<IOException>)
-    data class ImportResult(val added: Int, val duplicates: Int, val failed: Set<String>)
+
+    // Moved maps an imported repository id to the canonical id it was saved under.
+    data class ImportResult(val added: Int, val duplicates: Int, val failed: Set<String>, val moved: Map<String, String>)
 
     private sealed interface FeedResult {
         data class Loaded(val app: App, val releases: List<FeedRelease>) : FeedResult
@@ -31,8 +34,8 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
     }
 
     private sealed interface Addition {
-        data object Added : Addition
-        data object Duplicate : Addition
+        data class Added(val savedId: String) : Addition
+        data class Duplicate(val savedId: String) : Addition
         data class Failed(val id: String) : Addition
     }
 
@@ -58,12 +61,15 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         return loadFeed(app).also { lastSearch = FeedResult.Loaded(app, it) }
     }
 
-    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0)) { rewatch ->
+    suspend fun add(app: App): Boolean = add(app.copy(rowId = -1, versionNumber = 0), { emptySet() }) { rewatch ->
         if (rewatch || app.rowId > 0) loadFeed(app) else previewReleases(app)
     }
 
-    suspend fun add(repository: ReleaseRepository): Boolean = canonical(repository) { exact ->
-        add(exact.toApp()) { feed.load(exact) }
+    suspend fun add(repository: ReleaseRepository): Boolean = add(repository) { emptySet() } is Addition.Added
+
+    private suspend fun add(repository: ReleaseRepository, tagIds: suspend (ReleaseRepository) -> Set<Int>): Addition = canonical(repository) { exact ->
+        val added = add(exact.toApp(), { tagIds(repository) }) { feed.load(exact) }
+        if (added) Addition.Added(exact.id) else Addition.Duplicate(exact.id)
     }
 
     // Save the canonical id so a case variant cannot add a duplicate. Retry only once.
@@ -73,43 +79,34 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         action(e.repository)
     }
 
-    suspend fun addAll(repositories: List<ReleaseRepository>): ImportResult {
+    // Tag ids are resolved inside the add transaction, so tags created there are kept only with the added app.
+    suspend fun addAll(repositories: List<ReleaseRepository>, tagIds: suspend (ReleaseRepository) -> Set<Int>): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
             batch.mapConcurrent { repository ->
-                try {
-                    if (add(repository)) Addition.Added else Addition.Duplicate
+                val result = try {
+                    add(repository, tagIds)
                 } catch (_: IOException) {
                     Addition.Failed(repository.id)
                 }
+                repository.id to result
             }
         }
         return ImportResult(
-            added = results.count { it == Addition.Added },
-            duplicates = results.count { it == Addition.Duplicate },
-            failed = results.filterIsInstance<Addition.Failed>().map { it.id }.toSet()
+            added = results.count { it.second is Addition.Added },
+            duplicates = results.count { it.second is Addition.Duplicate },
+            failed = results.mapNotNull { (it.second as? Addition.Failed)?.id }.toSet(),
+            moved = results.mapNotNull { (id, result) ->
+                val saved = when (result) {
+                    is Addition.Added -> result.savedId
+                    is Addition.Duplicate -> result.savedId
+                    is Addition.Failed -> id
+                }
+                if (saved == id) null else id to saved
+            }.toMap()
         )
     }
 
-    private fun ReleaseRepository.toApp() = App(
-        rowId = -1,
-        appId = id,
-        packageName = id,
-        versionNumber = 0,
-        versionName = "",
-        title = name,
-        creator = owner,
-        iconUrl = iconUrl,
-        status = App.STATUS_NORMAL,
-        uploadDate = "",
-        price = Price("", "", 0),
-        detailsUrl = releasesUrl,
-        uploadTime = 0L,
-        appType = host.name.lowercase(),
-        syncTime = 0L,
-        recentFlag = false
-    )
-
-    private suspend fun add(app: App, load: suspend (rewatch: Boolean) -> List<FeedRelease>): Boolean {
+    private suspend fun add(app: App, tagIds: suspend () -> Set<Int>, load: suspend (rewatch: Boolean) -> List<FeedRelease>): Boolean {
         val existing = database.apps().loadApp(app.appId)
         if (existing != null && existing.status != App.STATUS_DELETED) return false
         val releases = load(existing != null)
@@ -119,6 +116,12 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
             check(rowId > 0)
             database.changelog().deleteForApp(app.appId)
             save(app.copy(rowId = rowId), releases, initial = true, noNewDetails = false)
+            val ids = tagIds()
+            if (ids.isNotEmpty()) {
+                for (tagId in database.tags().loadIds().filter { it in ids }) {
+                    check(AppTagsTable.Queries.insert(tagId, app.appId, database) > 0)
+                }
+            }
             true
         }
     }
@@ -282,3 +285,22 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         val numericTag = Regex("""[vV]?(\d+(?:\.\d+)*)""")
     }
 }
+
+internal fun ReleaseRepository.toApp() = App(
+    rowId = -1,
+    appId = id,
+    packageName = id,
+    versionNumber = 0,
+    versionName = "",
+    title = name,
+    creator = owner,
+    iconUrl = iconUrl,
+    status = App.STATUS_NORMAL,
+    uploadDate = "",
+    price = Price("", "", 0),
+    detailsUrl = releasesUrl,
+    uploadTime = 0L,
+    appType = host.name.lowercase(),
+    syncTime = 0L,
+    recentFlag = false
+)

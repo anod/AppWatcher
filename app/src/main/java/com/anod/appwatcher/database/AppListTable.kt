@@ -18,8 +18,8 @@ import com.anod.appwatcher.database.entities.AppListItem
 import com.anod.appwatcher.database.entities.AppTag
 import com.anod.appwatcher.database.entities.PackageRowPair
 import com.anod.appwatcher.database.entities.Tag
-import com.anod.appwatcher.releases.RELEASE_FEED_GLOB
 import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.releases.RELEASE_FEED_GLOB
 import info.anodsplace.ktx.chunked
 import info.anodsplace.ktx.dayStartAgoMillis
 import java.util.concurrent.Callable

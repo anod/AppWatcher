@@ -71,6 +71,7 @@ import com.anod.appwatcher.compose.SearchTopBar
 import com.anod.appwatcher.compose.SearchTopBarEvent
 import com.anod.appwatcher.compose.SearchTopBarState
 import com.anod.appwatcher.database.entities.toApp
+import com.anod.appwatcher.navigation.SceneNavKey
 import com.anod.appwatcher.navigation.asNavKey
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.utils.AppIconLoader
@@ -79,6 +80,7 @@ import com.anod.appwatcher.utils.PlainShowSnackbarData
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
 import com.anod.appwatcher.utils.postNotificationsPermissionRequestInput
+import com.anod.appwatcher.watchlist.AppItemSelection
 import finsky.api.Document
 import finsky.protos.AppDetails
 import finsky.protos.DocDetails
@@ -112,38 +114,47 @@ fun SearchResultsScreenScene(
         viewModel.handleEvent(SearchViewEvent.OnResume)
     }
     val theme by prefs.selectedThemeFlow.collectAsState()
+    val appIconLoader = remember { KoinJavaComponent.getKoin().get<AppIconLoader>() }
     AppTheme(
         theme = theme,
         transparentSystemUi = true
     ) {
-        SearchResultsScreen(
-            screenState = screenState,
-            pagingDataFlow = viewModel::pagingData,
-            onEvent = viewModel::handleEvent,
-            viewActions = viewModel.viewActions,
-            onShowDialog = { dialog ->
-                when (dialog) {
-                    is AccountSelectionDialogData -> accountSelectionRequest.launch(dialog.currentAccount)
-                    SearchNotificationPermission -> if (isPostNotificationsPermissionRequired()) {
-                        permission.launch(postNotificationsPermissionRequestInput())
-                    } else {
-                        viewModel.handleEvent(SearchViewEvent.NotificationPermissionResult(prefs.areNotificationsEnabled))
+        val searchContent: @Composable () -> Unit = {
+            SearchResultsScreen(
+                screenState = screenState,
+                pagingDataFlow = viewModel::pagingData,
+                onEvent = viewModel::handleEvent,
+                viewActions = viewModel.viewActions,
+                onShowDialog = { dialog ->
+                    when (dialog) {
+                        is AccountSelectionDialogData -> accountSelectionRequest.launch(dialog.currentAccount)
+                        SearchNotificationPermission -> if (isPostNotificationsPermissionRequired()) {
+                            permission.launch(postNotificationsPermissionRequestInput())
+                        } else {
+                            viewModel.handleEvent(SearchViewEvent.NotificationPermissionResult(prefs.areNotificationsEnabled))
+                        }
                     }
-                }
-            },
-            navigateBack = navigateBack,
-            navigateTo = navigateTo
-        )
+                },
+                navigateBack = navigateBack,
+                navigateTo = navigateTo
+            )
+        }
         val status = screenState.searchStatus
         if (status is SearchStatus.RepositoryDialog) {
-            key(status.state) {
+            key(status) {
                 RepositoryDialog(
                     initialState = status.state,
+                    generation = status.generation,
+                    viewModelStoreOwner = viewModel.repositoryImportOwner,
+                    appIconLoader = appIconLoader,
                     onDismiss = { viewModel.handleEvent(SearchViewEvent.DismissRepositories) },
                     onSearch = { viewModel.handleEvent(SearchViewEvent.SearchRepositories(it)) },
-                    onSuccess = navigateBack
+                    onOpenRepository = { navigateTo(SceneNavKey.AppDetails(it)) },
+                    searchContent = searchContent
                 )
             }
+        } else {
+            searchContent()
         }
     }
 }
@@ -234,7 +245,11 @@ fun SearchResultsScreen(
                     onClick = { onEvent(SearchViewEvent.SelectApp(searchStatus.app)) },
                     isWatched = searchStatus.isWatched,
                     isInstalled = false,
-                    appIconLoader = appIconLoader
+                    appIconLoader = appIconLoader,
+                    showReleaseInfo = true,
+                    enabled = true,
+                    onLongClick = null,
+                    selection = AppItemSelection.None
                 )
                 is SearchStatus.RepositoryError -> Column(
                     modifier = Modifier.padding(24.dp),
@@ -372,7 +387,11 @@ fun SearchSingleResult(listItem: ListItem, onEvent: (SearchViewEvent) -> Unit, a
         onClick = { onEvent(SearchViewEvent.SelectApp(listItem.app)) },
         isWatched = listItem.isWatched,
         isInstalled = listItem.isInstalled,
-        appIconLoader = appIconLoader
+        appIconLoader = appIconLoader,
+        showReleaseInfo = true,
+        enabled = true,
+        onLongClick = null,
+        selection = AppItemSelection.None
     )
 }
 
@@ -395,7 +414,11 @@ fun SearchResultsPage(items: LazyPagingItems<ListItem>, onEvent: (SearchViewEven
                     onClick = { onEvent(SearchViewEvent.SelectApp(app = item.app)) },
                     isWatched = item.isWatched,
                     isInstalled = item.isInstalled,
-                    appIconLoader = appIconLoader
+                    appIconLoader = appIconLoader,
+                    showReleaseInfo = true,
+                    enabled = true,
+                    onLongClick = null,
+                    selection = AppItemSelection.None
                 )
             } else {
                 Box(

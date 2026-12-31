@@ -33,8 +33,8 @@ import com.anod.appwatcher.database.entities.fillBlankMetadata
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.database.entities.webUrl
-import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.preferences.SelectedTheme
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.tags.TagSnackbarAppInfo
 import com.anod.appwatcher.utils.AppIconLoader

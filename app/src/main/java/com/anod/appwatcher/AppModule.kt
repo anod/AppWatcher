@@ -18,10 +18,10 @@ import com.anod.appwatcher.backup.gdrive.UploadServiceContentObserver
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
 import com.anod.appwatcher.diagnostics.DiagnosticRecorder
 import com.anod.appwatcher.diagnostics.WorkInfoSource
+import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.releases.AtomReleaseFeed
 import com.anod.appwatcher.releases.ReleaseFeed
 import com.anod.appwatcher.releases.ReleaseWatchList
-import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.UpdateCheck
 import com.anod.appwatcher.utils.AppIconLoader
 import com.anod.appwatcher.utils.PackageChangedReceiver

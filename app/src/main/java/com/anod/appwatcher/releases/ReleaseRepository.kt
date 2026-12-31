@@ -4,6 +4,7 @@ import android.net.Uri
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -83,7 +84,25 @@ internal class ReleaseRepository private constructor(val host: ReleaseHost, val 
     }
 }
 
-internal data class RepositoryImport(val repositories: List<ReleaseRepository>, val skipped: Int)
+// Categories are keyed by repository id. Colors are keyed by category name.
+internal data class RepositoryImport(
+    val repositories: List<ReleaseRepository>,
+    val skipped: List<SkippedImport>,
+    val title: String?,
+    val categories: Map<String, List<String>>,
+    val categoryColors: Map<String, Int>
+)
+
+// An entry that cannot be added: a repeat of a listed repository, or an unsupported source.
+internal data class SkippedImport(val name: String, val source: String, val duplicateOf: ReleaseRepository?)
+
+private sealed interface ImportEntry {
+    val name: String
+    val source: String
+
+    class Found(val repository: ReleaseRepository, val categories: List<String>, override val name: String, override val source: String) : ImportEntry
+    class Unsupported(override val name: String, override val source: String) : ImportEntry
+}
 
 // Recognize even malformed exports and links before they can reach Play search.
 internal fun isRepositoryInput(text: String): Boolean =
@@ -100,8 +119,17 @@ private const val OBTAINIUM_REDIRECT = "https://apps.obtainium.imranr.dev/redire
 
 internal fun parseRepositories(input: String): RepositoryImport {
     val text = input.trim()
+    var title: String? = null
+    var categoryColors: Map<String, Int> = emptyMap()
     val candidates = if (text.startsWith("{") || text.startsWith("[")) {
-        obtainiumRepositories(text)
+        val root = parseJson(text)
+        title = (root as? JsonObject)?.let { obj ->
+            listOf("title", "name").firstNotNullOfOrNull { key ->
+                (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        categoryColors = obtainiumCategoryColors(root)
+        obtainiumRepositories(root, text)
     } else {
         text.lines().filterNot { it.isBlank() }.flatMap { line ->
             val trimmed = line.trim()
@@ -114,32 +142,76 @@ internal fun parseRepositories(input: String): RepositoryImport {
                 val uri = Uri.parse(link)
                 val data = uri.getQueryParameter("url") ?: uri.path.orEmpty().removePrefix("/")
                 when (uri.host) {
-                    "add" -> listOf(ReleaseRepository.parse(data))
-                    "app", "apps" -> obtainiumRepositories(data)
-                    else -> listOf(null)
+                    "add" -> listOf(linkEntry(data))
+                    "app", "apps" -> obtainiumRepositories(parseJson(data), trimmed)
+                    else -> listOf(ImportEntry.Unsupported(trimmed, trimmed))
                 }
             } else {
-                listOf(ReleaseRepository.parse(link))
+                listOf(linkEntry(link))
             }
         }
     }
-    val repositories = candidates.filterNotNull().distinctBy { it.id }
-    return RepositoryImport(repositories, candidates.size - repositories.size)
+    val found = candidates.filterIsInstance<ImportEntry.Found>()
+    val firstById = found.distinctBy { it.repository.id }.associateBy { it.repository.id }
+    val repositories = firstById.values.map { it.repository }
+    val skipped = candidates.mapNotNull { entry ->
+        when (entry) {
+            is ImportEntry.Unsupported -> SkippedImport(entry.name, entry.source, duplicateOf = null)
+            is ImportEntry.Found -> {
+                val first = firstById.getValue(entry.repository.id)
+                if (first === entry) null else SkippedImport(entry.name, entry.source, duplicateOf = first.repository)
+            }
+        }
+    }
+    val categories = found.groupBy { it.repository.id }
+        .mapValues { (_, same) -> same.flatMap { it.categories }.distinctBy { it.lowercase() } }
+        .filterValues { it.isNotEmpty() }
+    return RepositoryImport(repositories, skipped, title, categories, categoryColors)
 }
 
-private fun obtainiumRepositories(text: String): List<ReleaseRepository?> {
-    val root = try {
-        Json.parseToJsonElement(text)
-    } catch (_: SerializationException) {
-        return listOf(null)
-    }
+private fun linkEntry(link: String): ImportEntry = ReleaseRepository.parse(link)
+    ?.let { ImportEntry.Found(it, emptyList(), it.name, link) }
+    ?: ImportEntry.Unsupported(link, link)
+
+private fun parseJson(text: String): JsonElement? = try {
+    Json.parseToJsonElement(text)
+} catch (_: SerializationException) {
+    null
+}
+
+private fun obtainiumRepositories(root: JsonElement?, input: String): List<ImportEntry> {
     val apps = when (root) {
         is JsonArray -> root
         is JsonObject -> root["apps"] as? JsonArray ?: listOf(root)
-        else -> return listOf(null)
+        else -> return listOf(ImportEntry.Unsupported(input.take(MAX_SKIPPED_NAME), ""))
     }
     return apps.map { app ->
-        val url = ((app as? JsonObject)?.get("url") as? JsonPrimitive)?.content
-        url?.let(ReleaseRepository::parse)
+        val obj = app as? JsonObject
+        val url = (obj?.get("url") as? JsonPrimitive)?.content.orEmpty()
+        val name = (obj?.get("name") as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) ?: url
+        val repository = ReleaseRepository.parse(url)
+        if (repository == null) {
+            ImportEntry.Unsupported(name.ifEmpty { app.toString().take(MAX_SKIPPED_NAME) }, url)
+        } else {
+            ImportEntry.Found(repository, obtainiumCategories(obj?.get("categories")), name, url)
+        }
     }
+}
+
+private const val MAX_SKIPPED_NAME = 80
+
+private fun obtainiumCategories(element: JsonElement?): List<String> =
+    (element as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) }
+
+// Obtainium stores category colors in settings as a JSON-encoded string of name to ARGB value.
+private fun obtainiumCategoryColors(root: JsonElement?): Map<String, Int> {
+    val stored = ((root as? JsonObject)?.get("settings") as? JsonObject)?.get("categories")
+    val colors = when (stored) {
+        is JsonObject -> stored
+        is JsonPrimitive -> if (stored.isString) parseJson(stored.content) as? JsonObject else null
+        else -> null
+    }
+    return colors.orEmpty().mapNotNull { (name, value) ->
+        (value as? JsonPrimitive)?.content?.toLongOrNull()?.let { name.trim() to it.toInt() }
+    }.toMap()
 }

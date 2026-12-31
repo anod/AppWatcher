@@ -8,6 +8,8 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.paging.Pager
@@ -32,11 +34,12 @@ import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.toApp
 import com.anod.appwatcher.database.observePackages
+import com.anod.appwatcher.navigation.SceneNavKey
+import com.anod.appwatcher.preferences.Preferences
+import com.anod.appwatcher.releases.ReleaseRepository
 import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.releases.isRepositoryInput
 import com.anod.appwatcher.releases.parseRepositories
-import com.anod.appwatcher.navigation.SceneNavKey
-import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.sync.SyncScheduler
 import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.date.UploadDateParserCache
@@ -71,7 +74,7 @@ sealed interface SearchStatus {
     data class DetailsAvailable(val listItem: ListItem) : SearchStatus
     data class RepositoryResult(val app: App, val isWatched: Boolean) : SearchStatus
     data class RepositoryError(val query: String) : SearchStatus
-    data class RepositoryDialog(val state: RepositoryDialogState) : SearchStatus
+    data class RepositoryDialog(val state: RepositoryDialogState, val generation: Int) : SearchStatus
     data object Add : SearchStatus
     data class NoNetwork(val query: String) : SearchStatus
     data class Error(val query: String) : SearchStatus
@@ -138,8 +141,13 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     private var accountInitializationJob: Job? = null
     private var pendingAccountInitialization: Account? = null
     private var pendingPlayQuery: SearchInput.PlayStore? = null
+    private var repositoryDialogGeneration = 0
+    internal val repositoryImportOwner = object : ViewModelStoreOwner {
+        override val viewModelStore = ViewModelStore()
+    }
 
     override fun onCleared() {
+        repositoryImportOwner.viewModelStore.clear()
         searchJob?.cancel()
         accountInitializationJob?.cancel()
     }
@@ -156,11 +164,14 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
                 if (isRepositoryInput(text)) {
                     onSearchRequest(SearchInput.Repositories(text))
                 } else {
-                    beginSearch(viewState.input, SearchStatus.RepositoryDialog(RepositoryDialogState.Entry("", "")))
+                    beginSearch(viewState.input, SearchStatus.RepositoryDialog(RepositoryDialogState.Entry("", ""), ++repositoryDialogGeneration))
                 }
             }
             is SearchViewEvent.SearchRepositories -> onSearchRequest(SearchInput.Repositories(event.query))
-            SearchViewEvent.DismissRepositories -> onSearchRequest(SearchInput.Edit(viewState.searchQuery))
+            SearchViewEvent.DismissRepositories -> {
+                repositoryImportOwner.viewModelStore.clear()
+                onSearchRequest(SearchInput.Edit(viewState.searchQuery))
+            }
             SearchViewEvent.OnResume -> if (viewState.acceptsPlayAccount) resumeAccountInitialization()
             is SearchViewEvent.SearchQueryChange -> onSearchRequest(SearchInput.Edit(event.query))
             is SearchViewEvent.OnSearchEnter -> onSearchRequest(SearchInput.parse(event.query))
@@ -207,6 +218,7 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     }
 
     private fun beginSearch(input: SearchInput, status: SearchStatus) {
+        repositoryImportOwner.viewModelStore.clear()
         searchJob?.cancel()
         pendingPlayQuery = null
         viewState = viewState.copy(input = input, searchStatus = status)
@@ -228,15 +240,15 @@ class SearchViewModel(initialState: SearchViewState) : BaseFlowViewModel<SearchV
     }
 
     private fun showRepositoryDialog(state: RepositoryDialogState) {
-        viewState = viewState.copy(searchStatus = SearchStatus.RepositoryDialog(state))
+        viewState = viewState.copy(searchStatus = SearchStatus.RepositoryDialog(state, ++repositoryDialogGeneration))
     }
 
     private fun searchRepositories(input: String) {
         viewState = viewState.copy(input = SearchInput.Repositories(""), searchStatus = SearchStatus.Loading)
         searchJob = viewModelScope.launch {
             val result = withContext(Dispatchers.Default) { parseRepositories(input) }
-            if (result.repositories.size != 1 || result.skipped > 0) {
-                showRepositoryDialog(result.importPreview(context, database))
+            if (result.repositories.size != 1 || result.skipped.isNotEmpty() || ReleaseRepository.parse(input) == null) {
+                showRepositoryDialog(result.importPreview(context, database, fileName = null))
                 return@launch
             }
             val repository = result.repositories.single()

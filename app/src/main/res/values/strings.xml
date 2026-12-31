@@ -96,7 +96,11 @@
     <string name="release_input">owner/repo or repository link</string>
     <string name="release_import">Import from Obtainium</string>
     <string name="release_import_count">Add (%1$d)</string>
-    <string name="release_import_preview">Skipped: %1$d (unsupported or duplicate)</string>
+    <string name="release_import_tags_count">Tags (%1$d)</string>
+    <string name="release_import_new_tags">New</string>
+    <string name="release_import_existing_tags">Existing</string>
+    <string name="release_import_duplicate">Duplicate of %1$s</string>
+    <string name="release_import_unsupported">Unsupported source</string>
     <string name="release_invalid">No supported repositories found.</string>
     <string name="release_add_failed">Could not read the release feed. Check the repository and your connection.</string>
     <string name="release_add_result">Added: %1$d. Already watched: %2$d. Failed or skipped: %3$d.</string>

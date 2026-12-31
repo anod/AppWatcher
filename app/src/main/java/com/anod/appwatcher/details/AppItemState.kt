@@ -11,8 +11,8 @@ import com.anod.appwatcher.compose.Amber800
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.source
-import com.anod.appwatcher.releases.ReleaseRepository
 import com.anod.appwatcher.releases.ReleaseHost
+import com.anod.appwatcher.releases.ReleaseRepository
 import info.anodsplace.framework.content.InstalledApps
 
 private fun formatVersionText(

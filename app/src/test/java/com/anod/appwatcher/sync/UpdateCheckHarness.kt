@@ -15,10 +15,10 @@ import com.anod.appwatcher.accounts.PlaySessionCoordinator
 import com.anod.appwatcher.backup.gdrive.DriveSyncProblems
 import com.anod.appwatcher.database.AppsDatabase
 import com.anod.appwatcher.diagnostics.DiagnosticAllowlist
-import com.anod.appwatcher.releases.ReleaseFeed
-import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.preferences.Preferences
 import com.anod.appwatcher.preferences.TestNotificationManager
+import com.anod.appwatcher.releases.ReleaseFeed
+import com.anod.appwatcher.releases.ReleaseWatchList
 import com.anod.appwatcher.utils.PackageStateCache
 import com.anod.appwatcher.utils.date.UploadDateParserCache
 import finsky.api.DfeApi

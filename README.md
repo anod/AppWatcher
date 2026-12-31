@@ -42,9 +42,12 @@ cache validators to avoid downloading unchanged feeds again while cached.
 
 Share a GitHub, GitLab or Obtainium link or an Obtainium JSON export directly to App Watcher.
 You can also pick an export (`apps` array or legacy list) under **Add > Releases > Import from Obtainium**
-or paste multiple repositories, one per line. Already watched repositories are marked. Only GitHub
-and GitLab.com repository URLs are imported. Other sources, credentials, APK choices, and version
-filters are not imported.
+or paste multiple repositories, one per line. Open a result to see its releases, watch it, and
+assign tags as usual. For bulk import, long-press a result or tap the import button to start
+selecting, like **Installed** import. Tap results or use **Select all**, then optionally choose
+tags before adding. Already watched repositories are marked and can't be selected. Only GitHub
+and GitLab.com repository URLs are imported; other sources, credentials, APK choices, and version
+filters are ignored.
 
 **Settings > List backup** exports and restores the combined Play Store and release feed
 watchlist, including tags and the last tracked release. Restoring a nonempty App Watcher
@@ -56,7 +59,6 @@ release. It checks each unfamiliar tag even if an older release was edited and m
 top. If the saved tag is missing, App Watcher remembers every tag it can't verify as
 newer, even when it finds a new release in the same feed. Later edits to those tags
 won't trigger an update.
-Obtainium imports only add the repositories you select.
 
 ## Build
 

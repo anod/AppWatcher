@@ -90,6 +90,16 @@ interface TagsTable {
             }
         }
 
+        // Returns tag ids keyed by lowercase name. Names match existing tags ignoring case; missing tags are created.
+        suspend fun findOrCreate(tags: List<Tag>, db: AppsDatabase): Map<String, Int> = db.withTransaction {
+            val ids = db.tags().load().reversed().associate { it.name.lowercase() to it.id }.toMutableMap()
+            for (tag in tags) {
+                val key = tag.name.lowercase()
+                if (key !in ids) ids[key] = insert(tag, db).toInt()
+            }
+            ids
+        }
+
         suspend fun update(tag: Tag, db: AppsDatabase) = db.withTransaction {
             val previousTag = db.tags().loadById(tag.id)
             if (previousTag != null && previousTag.name != tag.name) {
