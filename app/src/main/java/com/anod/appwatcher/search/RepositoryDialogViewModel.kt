@@ -7,6 +7,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.viewModelScope
 import com.anod.appwatcher.R
 import com.anod.appwatcher.database.AppsDatabase
+import com.anod.appwatcher.database.TagsTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.releases.ReleaseRepository
@@ -18,11 +19,13 @@ import com.anod.appwatcher.utils.BaseFlowViewModel
 import com.anod.appwatcher.utils.prefs
 import java.io.IOException
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.PersistentSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toPersistentList
+import kotlinx.collections.immutable.toPersistentMap
 import kotlinx.collections.immutable.toPersistentSet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -49,11 +52,18 @@ sealed class RepositoryDialogState {
         val showTags: Boolean,
         val selectionMode: Boolean,
         val title: String,
-        val fileName: String
+        val fileName: String,
+        val categories: ImmutableMap<String, ImmutableList<String>>,
+        val categoryColors: ImmutableMap<String, Int>,
+        val selectedCategories: PersistentSet<String>
     ) : RepositoryDialogState() {
         val allSelected: Boolean get() = selected.size == repositories.size - watched.size
+        val categoryNames: List<String> get() = categories.values.flatten().distinctBy { it.lowercase() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
     }
 }
+
+// Every Obtainium category starts selected, keyed by lowercase name.
+private fun Map<String, List<String>>.allCategories(): PersistentSet<String> = values.flatten().map { it.lowercase() }.toPersistentSet()
 
 internal suspend fun RepositoryImport.importPreview(context: Context, database: AppsDatabase, fileName: String?): RepositoryDialogState {
     if (repositories.isEmpty()) return RepositoryDialogState.Entry("", context.getString(R.string.release_invalid))
@@ -70,7 +80,10 @@ internal suspend fun RepositoryImport.importPreview(context: Context, database: 
         showTags = false,
         selectionMode = false,
         title = title.orEmpty(),
-        fileName = fileName.orEmpty()
+        fileName = fileName.orEmpty(),
+        categories = categories.mapValues { it.value.toPersistentList() }.toPersistentMap(),
+        categoryColors = categoryColors.toPersistentMap(),
+        selectedCategories = categories.allCategories()
     )
 }
 
@@ -83,6 +96,7 @@ internal sealed interface RepositoryDialogEvent {
     class OpenRepository(val repository: ReleaseRepository) : RepositoryDialogEvent
     class ShowTags(val show: Boolean) : RepositoryDialogEvent
     class ToggleTag(val id: Int) : RepositoryDialogEvent
+    class ToggleCategory(val name: String) : RepositoryDialogEvent
     class ImportObtainium(val uri: Uri) : RepositoryDialogEvent
     data object Add : RepositoryDialogEvent
     class NotificationPermission(val granted: Boolean) : RepositoryDialogEvent
@@ -126,7 +140,13 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
                 if (event.enabled) {
                     review.copy(selectionMode = true)
                 } else {
-                    review.copy(selectionMode = false, selected = persistentSetOf(), selectedTags = persistentSetOf(), showTags = false)
+                    review.copy(
+                        selectionMode = false,
+                        selected = persistentSetOf(),
+                        selectedTags = persistentSetOf(),
+                        selectedCategories = review.categories.allCategories(),
+                        showTags = false
+                    )
                 }
             }
             is RepositoryDialogEvent.SelectAll -> updateReview { review ->
@@ -141,6 +161,10 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
                 } else {
                     review.copy(selectedTags = review.selectedTags.toggled(event.id))
                 }
+            }
+            is RepositoryDialogEvent.ToggleCategory -> updateReview { review ->
+                val key = event.name.lowercase()
+                if (key in review.categories.allCategories()) review.copy(selectedCategories = review.selectedCategories.toggled(key)) else review
             }
             is RepositoryDialogEvent.ImportObtainium -> importObtainium(event.uri)
             RepositoryDialogEvent.Add -> addRepositories()
@@ -239,9 +263,21 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
         viewState = dialog.copy(busy = true, message = "")
         viewModelScope.launch {
             if (prefs.useAutoSync) SyncScheduler(context).ensureScheduled(prefs)
-            val (added, duplicates, failed) = releaseWatchList.addAll(
-                dialog.repositories.filter { it.id in dialog.selected }, dialog.selectedTags
-            )
+            val selected = dialog.repositories.filter { it.id in dialog.selected }
+            fun categories(repository: ReleaseRepository) =
+                dialog.categories[repository.id].orEmpty().filter { it.lowercase() in dialog.selectedCategories }
+            val names = selected.flatMap(::categories).distinctBy { it.lowercase() }
+            val categoryTags = if (names.isEmpty()) {
+                emptyMap()
+            } else {
+                TagsTable.Queries.findOrCreate(
+                    names.map { Tag(0, it, dialog.categoryColors[it] ?: Tag.DEFAULT_COLOR, Tag.STATUS_NORMAL) },
+                    database
+                )
+            }
+            val (added, duplicates, failed) = releaseWatchList.addAll(selected) { repository ->
+                dialog.selectedTags + categories(repository).mapNotNull { categoryTags[it.lowercase()] }
+            }
             val message = when {
                 dialog.selected.size == 1 && failed.isNotEmpty() -> context.getString(R.string.release_add_failed)
                 added == 0 && failed.isEmpty() -> context.getString(R.string.app_already_added)
@@ -252,6 +288,7 @@ internal class RepositoryDialogViewModel(initialState: RepositoryDialogState) : 
             viewState = current.copy(
                 selected = retry,
                 selectedTags = if (retry.isEmpty()) persistentSetOf() else current.selectedTags,
+                selectedCategories = if (retry.isEmpty()) current.categories.allCategories() else current.selectedCategories,
                 watched = (current.watched + (dialog.selected - failed)).toPersistentSet(),
                 busy = false,
                 message = message

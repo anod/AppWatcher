@@ -76,11 +76,11 @@ internal class ReleaseWatchList(private val database: AppsDatabase, private val 
         action(e.repository)
     }
 
-    suspend fun addAll(repositories: List<ReleaseRepository>, tagIds: Set<Int>): ImportResult {
+    suspend fun addAll(repositories: List<ReleaseRepository>, tagIds: (ReleaseRepository) -> Set<Int>): ImportResult {
         val results = repositories.chunked(FEED_BATCH_SIZE).flatMap { batch ->
             batch.mapConcurrent { repository ->
                 try {
-                    if (add(repository, tagIds)) Addition.Added else Addition.Duplicate
+                    if (add(repository, tagIds(repository))) Addition.Added else Addition.Duplicate
                 } catch (_: IOException) {
                     Addition.Failed(repository.id)
                 }

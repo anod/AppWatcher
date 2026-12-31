@@ -84,7 +84,16 @@ internal class ReleaseRepository private constructor(val host: ReleaseHost, val 
     }
 }
 
-internal data class RepositoryImport(val repositories: List<ReleaseRepository>, val skipped: Int, val title: String?)
+// Categories are keyed by repository id. Colors are keyed by category name.
+internal data class RepositoryImport(
+    val repositories: List<ReleaseRepository>,
+    val skipped: Int,
+    val title: String?,
+    val categories: Map<String, List<String>>,
+    val categoryColors: Map<String, Int>
+)
+
+private class ImportCandidate(val repository: ReleaseRepository, val categories: List<String>)
 
 // Recognize even malformed exports and links before they can reach Play search.
 internal fun isRepositoryInput(text: String): Boolean =
@@ -102,6 +111,7 @@ private const val OBTAINIUM_REDIRECT = "https://apps.obtainium.imranr.dev/redire
 internal fun parseRepositories(input: String): RepositoryImport {
     val text = input.trim()
     var title: String? = null
+    var categoryColors: Map<String, Int> = emptyMap()
     val candidates = if (text.startsWith("{") || text.startsWith("[")) {
         val root = parseJson(text)
         title = (root as? JsonObject)?.let { obj ->
@@ -109,6 +119,7 @@ internal fun parseRepositories(input: String): RepositoryImport {
                 (obj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
             }
         }
+        categoryColors = obtainiumCategoryColors(root)
         obtainiumRepositories(root)
     } else {
         text.lines().filterNot { it.isBlank() }.flatMap { line ->
@@ -122,17 +133,21 @@ internal fun parseRepositories(input: String): RepositoryImport {
                 val uri = Uri.parse(link)
                 val data = uri.getQueryParameter("url") ?: uri.path.orEmpty().removePrefix("/")
                 when (uri.host) {
-                    "add" -> listOf(ReleaseRepository.parse(data))
+                    "add" -> listOf(ReleaseRepository.parse(data)?.let { ImportCandidate(it, emptyList()) })
                     "app", "apps" -> obtainiumRepositories(parseJson(data))
                     else -> listOf(null)
                 }
             } else {
-                listOf(ReleaseRepository.parse(link))
+                listOf(ReleaseRepository.parse(link)?.let { ImportCandidate(it, emptyList()) })
             }
         }
     }
-    val repositories = candidates.filterNotNull().distinctBy { it.id }
-    return RepositoryImport(repositories, candidates.size - repositories.size, title)
+    val found = candidates.filterNotNull()
+    val repositories = found.map { it.repository }.distinctBy { it.id }
+    val categories = found.groupBy { it.repository.id }
+        .mapValues { (_, same) -> same.flatMap { it.categories }.distinctBy { it.lowercase() } }
+        .filterValues { it.isNotEmpty() }
+    return RepositoryImport(repositories, candidates.size - repositories.size, title, categories, categoryColors)
 }
 
 private fun parseJson(text: String): JsonElement? = try {
@@ -141,14 +156,31 @@ private fun parseJson(text: String): JsonElement? = try {
     null
 }
 
-private fun obtainiumRepositories(root: JsonElement?): List<ReleaseRepository?> {
+private fun obtainiumRepositories(root: JsonElement?): List<ImportCandidate?> {
     val apps = when (root) {
         is JsonArray -> root
         is JsonObject -> root["apps"] as? JsonArray ?: listOf(root)
         else -> return listOf(null)
     }
     return apps.map { app ->
-        val url = ((app as? JsonObject)?.get("url") as? JsonPrimitive)?.content
-        url?.let(ReleaseRepository::parse)
+        val obj = app as? JsonObject
+        val url = (obj?.get("url") as? JsonPrimitive)?.content
+        url?.let(ReleaseRepository::parse)?.let { ImportCandidate(it, obtainiumCategories(obj["categories"])) }
     }
+}
+
+private fun obtainiumCategories(element: JsonElement?): List<String> =
+    (element as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) }
+
+// Obtainium stores category colors in settings as a JSON-encoded string of name to ARGB value.
+private fun obtainiumCategoryColors(root: JsonElement?): Map<String, Int> {
+    val stored = ((root as? JsonObject)?.get("settings") as? JsonObject)?.get("categories")
+    val colors = when (stored) {
+        is JsonObject -> stored
+        is JsonPrimitive -> if (stored.isString) parseJson(stored.content) as? JsonObject else null
+        else -> null
+    }
+    return colors.orEmpty().mapNotNull { (name, value) ->
+        (value as? JsonPrimitive)?.content?.toLongOrNull()?.let { name.trim() to it.toInt() }
+    }.toMap()
 }

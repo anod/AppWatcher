@@ -7,9 +7,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.Data
 import com.anod.appwatcher.accounts.toAndroidAccount
 import com.anod.appwatcher.database.AppListTable
+import com.anod.appwatcher.database.TagsTable
 import com.anod.appwatcher.database.entities.App
 import com.anod.appwatcher.database.entities.AppSource
 import com.anod.appwatcher.database.entities.Schedule
+import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.database.entities.cleanChangeHtml
 import com.anod.appwatcher.database.entities.source
 import com.anod.appwatcher.database.entities.webUrl
@@ -238,10 +240,37 @@ class ReleaseFeedTest {
         errors[failed.id] = IOException("Unavailable")
         val tagId = db.tags().insert("Imported", 0).toInt()
 
-        val result = harness.releaseWatchList.addAll(listOf(repo, added, failed), setOf(tagId))
+        val result = harness.releaseWatchList.addAll(listOf(repo, added, failed)) { setOf(tagId) }
 
         assertEquals(ReleaseWatchList.ImportResult(1, 1, setOf(failed.id)), result)
         assertEquals(listOf(added.id to tagId), db.appTags().load().map { it.appId to it.tagId })
+    }
+
+    @Test
+    fun obtainiumCategoriesParseWithColorsAndMapToMatchingOrNewTags() = runBlocking {
+        val input = parseRepositories(
+            """{"apps":[
+                {"url":"https://github.com/owner/project","categories":["Social"," tools "]},
+                {"url":"https://github.com/owner/new","categories":["Tools","Media"]},
+                {"url":"https://github.com/owner/plain"}
+            ],"settings":{"categories":"{\"Media\":4294198070,\"Social\":4280391411}"}}"""
+        )
+        assertEquals(mapOf(repo.id to listOf("Social", "tools"), "github:owner/new" to listOf("Tools", "Media")), input.categories)
+        assertEquals(0xFFF44336.toInt(), input.categoryColors["Media"])
+
+        val existing = db.tags().insert("TOOLS", 1).toInt()
+        val ids = TagsTable.Queries.findOrCreate(listOf(Tag(0, "tools", 2, Tag.STATUS_NORMAL), Tag(0, "Media", 3, Tag.STATUS_NORMAL)), db)
+        assertEquals(existing, ids["tools"])
+        assertEquals(listOf("Media" to 3, "TOOLS" to 1), db.tags().load().map { it.name to it.color })
+
+        val added = harness.releaseWatchList.addAll(input.repositories.take(2)) { repository ->
+            input.categories[repository.id].orEmpty().mapNotNull { ids[it.lowercase()] }.toSet()
+        }
+        assertEquals(2, added.added)
+        assertEquals(
+            setOf(repo.id to existing, "github:owner/new" to existing, "github:owner/new" to ids.getValue("media")),
+            db.appTags().load().map { it.appId to it.tagId }.toSet()
+        )
     }
 
     @Test

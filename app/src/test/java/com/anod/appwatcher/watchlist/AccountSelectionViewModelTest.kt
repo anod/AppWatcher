@@ -705,6 +705,49 @@ class AccountSelectionViewModelTest {
     }
 
     @Test
+    fun importAddsObtainiumCategoriesAsMatchingOrNewTagsOnlyWhenEnabled() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val import = parseRepositories(
+            """{"apps":[{"url":"https://github.com/owner/a","categories":["media","Dev"]},{"url":"https://github.com/owner/b","categories":["Dev"]}],
+               "settings":{"categories":"{\"Dev\":4294940672}"}}"""
+        )
+        val media = database.tags().insert("Media", 1).toInt()
+        val dialog = RepositoryDialogViewModel(import.importPreview(context, database, fileName = null))
+        val store = ViewModelStore()
+        store.put("import", dialog)
+        suspend fun awaitReview(predicate: (RepositoryDialogState.Review) -> Boolean): RepositoryDialogState.Review = withTimeout(5_000) {
+            var review = dialog.viewState as RepositoryDialogState.Review
+            while (!predicate(review)) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                delay(10)
+                review = dialog.viewState as RepositoryDialogState.Review
+            }
+            review
+        }
+        try {
+            assertEquals(setOf("media", "dev"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:owner/a"))
+            dialog.handleEvent(RepositoryDialogEvent.ToggleCategory("Media"))
+            dialog.handleEvent(RepositoryDialogEvent.ToggleCategory("Dev"))
+            dialog.handleEvent(RepositoryDialogEvent.Add)
+            awaitReview { !it.busy && "github:owner/a" in it.watched }
+            assertTrue(database.appTags().load().isEmpty())
+            assertEquals(setOf("media", "dev"), (dialog.viewState as RepositoryDialogState.Review).selectedCategories)
+
+            dialog.handleEvent(RepositoryDialogEvent.Toggle("github:owner/b"))
+            dialog.handleEvent(RepositoryDialogEvent.Add)
+            awaitReview { !it.busy && "github:owner/b" in it.watched }
+            val dev = database.tags().load().single { it.name == "Dev" }
+            assertEquals(0xFFFF9800.toInt(), dev.color)
+            assertEquals(listOf("Dev", "Media"), database.tags().load().map { it.name })
+            assertEquals(listOf("github:owner/b" to dev.id), database.appTags().load().map { it.appId to it.tagId })
+            assertTrue(database.appTags().load().none { it.tagId == media })
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun savedPlayAccountResumesSubmittedSearchAfterInteractiveSignIn() = runBlocking {
         tokenProvider.requireInteraction = true
         tokenProvider.releaseFirst.countDown()

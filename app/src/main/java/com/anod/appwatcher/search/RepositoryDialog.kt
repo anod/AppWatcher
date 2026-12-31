@@ -52,6 +52,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.anod.appwatcher.R
 import com.anod.appwatcher.database.entities.App
+import com.anod.appwatcher.database.entities.Tag
 import com.anod.appwatcher.releases.toApp
 import com.anod.appwatcher.utils.POST_NOTIFICATIONS_PERMISSION
 import com.anod.appwatcher.utils.isPostNotificationsPermissionRequired
@@ -205,14 +206,12 @@ private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: 
                 if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (state.selectionMode) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { onEvent(RepositoryDialogEvent.ShowTags(true)) }, enabled = canAdd && state.tags.isNotEmpty()) {
-                            Text(
-                                if (state.selectedTags.isEmpty()) {
-                                    stringResource(R.string.tags)
-                                } else {
-                                    stringResource(R.string.release_import_tags_count, state.selectedTags.size)
-                                }
-                            )
+                        TextButton(
+                            onClick = { onEvent(RepositoryDialogEvent.ShowTags(true)) },
+                            enabled = canAdd && (state.tags.isNotEmpty() || state.categories.isNotEmpty())
+                        ) {
+                            val count = state.selectedTags.size + state.selectedCategories.size
+                            Text(if (count == 0) stringResource(R.string.tags) else stringResource(R.string.release_import_tags_count, count))
                         }
                         Button(onClick = { onEvent(RepositoryDialogEvent.Add) }, enabled = canAdd) {
                             Text(stringResource(R.string.release_import_count, state.selected.size))
@@ -250,18 +249,33 @@ private fun RepositorySelection(state: RepositoryDialogState.Review, onDismiss: 
             onDismissRequest = close,
             title = { Text(stringResource(R.string.tags)) },
             text = {
+                // Categories apply only to repositories in that category; they reuse a tag with the same name.
+                val categories = state.categoryNames.associateBy { it.lowercase() }
+                val items = state.tags.map { tag ->
+                    val category = tag.name.lowercase().takeIf { it in categories }
+                    CheckBoxItem(
+                        key = if (category != null) "c:$category" else "t:${tag.id}",
+                        checked = if (category != null) category in state.selectedCategories else tag.id in state.selectedTags,
+                        title = tag.name,
+                        icon = Icons.AutoMirrored.Filled.Label,
+                        iconTint = Color(tag.color)
+                    )
+                } + categories.filterKeys { key -> state.tags.none { it.name.lowercase() == key } }.map { (key, name) ->
+                    CheckBoxItem(
+                        key = "c:$key",
+                        checked = key in state.selectedCategories,
+                        title = stringResource(R.string.release_import_new_tag, name),
+                        icon = Icons.AutoMirrored.Filled.Label,
+                        iconTint = Color(state.categoryColors[name] ?: Tag.DEFAULT_COLOR)
+                    )
+                }
                 CheckBoxLazyList(
-                    items = state.tags.map { tag ->
-                        CheckBoxItem(
-                            key = tag.id.toString(),
-                            checked = tag.id in state.selectedTags,
-                            title = tag.name,
-                            icon = Icons.AutoMirrored.Filled.Label,
-                            iconTint = Color(tag.color)
-                        )
-                    },
+                    items = items.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title.orEmpty() }),
                     modifier = Modifier.heightIn(max = 320.dp),
-                    onCheckedChange = { onEvent(RepositoryDialogEvent.ToggleTag(it.key.toInt())) }
+                    onCheckedChange = { item ->
+                        val id = item.key.substring(2)
+                        onEvent(if (item.key.startsWith("c:")) RepositoryDialogEvent.ToggleCategory(id) else RepositoryDialogEvent.ToggleTag(id.toInt()))
+                    }
                 )
             },
             confirmButton = {
