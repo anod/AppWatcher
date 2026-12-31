@@ -28,6 +28,11 @@ jobs:
       - name: Checkout submodule
         run: git submodule update --init --recursive
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
       # Fails when a transitive dependency drags in a compose-material3 that is built against a
       # different compose-foundation than the one the Compose BOM resolves. That ABI skew crashes
       # every Material3 TextField at measure time but still compiles, so it needs its own gate.
@@ -72,6 +77,13 @@ jobs:
 
       - name: Checkout submodule
         run: git submodule update --init --recursive
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          # Both jobs share a key. Only build downloads the Robolectric unit test dependencies.
+          cache-read-only: true
 
       - name: Enable KVM
         run: |
